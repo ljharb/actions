@@ -382,7 +382,8 @@ test('planFixes: node test files per `engines.node`', (t) => {
 		{
 			...empty,
 			writes: [
-				node('node-tens.yml', { range: '>= 10 < 20', label: '10 - 20' }, 'range'),
+				// its name isn't the template's, so it's its own, and kept
+				{ ...node('node-tens.yml', { range: '>= 10 < 20', label: '10 - 20' }, 'range'), content: nodeWorkflow({ range: '>= 10 < 20', label: '10 - 20' }).replace('name: \'Tests: node.js 10 - 20\'', 'name: \'Tests: >= 10\'') },
 				node('node-twenties.yml', { range: '>= 20', label: '>= 20' }, 'missing'),
 			],
 		},

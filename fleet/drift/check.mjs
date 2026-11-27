@@ -19,6 +19,7 @@ import {
 	compile,
 	guessValues,
 	loadTemplate,
+	named,
 	normalize,
 	render,
 	standard,
@@ -96,7 +97,8 @@ export async function checkRepo(state) {
 				const actual = normalize(text);
 				const template = loadTemplate(entry.template);
 				// a call that passes an input that needs to write the cache can't be capped at `read`, as the template caps it
-				const matched = uncapped(template, actual);
+				// and a workflow name that's its own is too (see `named`)
+				const matched = named(uncapped(template, actual), actual);
 				// the inputs a repository passes that the reusable workflow declares, but the template doesn't pass, are its own choices
 				const comparable = stripKnownInputs(actual, matched);
 				if (!compile(matched).test(comparable)) {
@@ -131,7 +133,7 @@ export async function checkRepo(state) {
 				result.drifted.push({ name, diff: unifiedDiff(name, actual, write.content) });
 			} else {
 				// fixing it would skip it, so the diff shows the template, with what values could be recovered, and the inputs it keeps
-				const { text: rewritten, why } = keepInputs(render(template, guessValues(template, comparable)), actual, state.config.keep?.[name]);
+				const { text: rewritten, why } = keepInputs(render(named(template, actual), guessValues(template, comparable)), actual, state.config.keep?.[name]);
 				result.drifted.push({ name, diff: unifiedDiff(name, actual, rewritten) });
 				// fixing it would refuse to, rather than drop what it keeps
 				result.error = [result.error, why && `${name}: ${why}`].filter(Boolean).join('; ') || null;

@@ -10,6 +10,7 @@ import test from 'tape';
 
 import { checkRepo, checkSafely } from '../../../fleet/drift/check.mjs';
 import {
+	named,
 	normalize,
 	placeholders,
 	templateFor,
@@ -91,6 +92,17 @@ test('normalize', (t) => {
 test('placeholders', (t) => {
 	t.deepEqual(placeholders(template('node.yml')), ['label', 'range', 'type', 'command'], 'each once, in order of first appearance');
 	t.deepEqual(placeholders(template('rebase.yml')), [], 'a GitHub Actions expression is not a placeholder');
+
+	t.end();
+});
+
+test('named', (t) => {
+	const node = template('node.yml');
+	t.equal(named(node, 'name: Tests\n'), node.replace('name: \'Tests: node.js {{label}}\'', 'name: Tests'), 'a name that isn’t the template’s is the file’s own');
+	t.equal(named(node, 'name: \'Tests: node.js >= 4\'\n'), node, 'one that is, with any label, is the template’s');
+	t.equal(named(node, 'on: push\n'), node, 'a file with no name gets the template’s');
+	t.equal(named(template('rebase.yml'), 'name: Auto Rebase\n'), template('rebase.yml'), 'a name the template has as it is is the template’s');
+	t.equal(named('on: push\n', 'name: Tests\n'), 'on: push\n', 'a template with no name gets none');
 
 	t.end();
 });
@@ -183,6 +195,15 @@ test('checkRepo: template placeholders', async (t) => {
 		null,
 		'any one-line values match the placeholders',
 	);
+
+	t.equal(
+		await checkRepo(repoState({ workflows: withWorkflows([{ name: 'node.yml', text: nodeWorkflow().replace('name: \'Tests: node.js >= 4\'', 'name: \'Tests: node.js\'') }]) })),
+		null,
+		'a workflow name that isn’t the template’s, with any label, is the repository’s own',
+	);
+
+	const relabeled = await checkRepo(repoState({ workflows: withWorkflows([{ name: 'node.yml', text: nodeWorkflow().replace('name: \'Tests: node.js >= 4\'', 'name: \'Tests: node.js >= 6\'') }]) }));
+	t.deepEqual(summarize(relabeled).drifted, ['node.yml'], 'one that is the template’s must have the same label as the rest of the file');
 
 	const mismatched = nodeWorkflow({ label: 'one' }).replace('name: \'node one\'', 'name: \'node two\'');
 	const result = await checkRepo(repoState({ workflows: withWorkflows([{ name: 'node.yml', text: mismatched }]) }));
@@ -628,9 +649,8 @@ test('checkRepo: a drifted file’s diff fills what it can’t recover as fixing
 	t.deepEqual(summarize(labelless).drifted, ['node.yml'], 'a node test file with no aggregating job drifts');
 	t.equal(present(labelless).error, null, 'with no error');
 	const [{ diff }] = present(labelless).drifted;
-	t.match(diff, /^-name: 'Tests: node\.js'$/m, 'the actual name');
-	t.match(diff, /^\+name: 'Tests: node\.js \^20 \|\| >= 22'$/m, 'gets the label `engines.node` implies, as fixing it would write');
-	t.match(diff, /^\+ {4}name: 'node \^20 \|\| >= 22'$/m, 'in the added job too');
+	t.doesNotMatch(diff, /^[-+]name: /m, 'its name, which isn’t the template’s, is its own, so it’s unchanged');
+	t.match(diff, /^\+ {4}name: 'node \^20 \|\| >= 22'$/m, 'the added job gets the label `engines.node` implies, as fixing it would write');
 	t.doesNotMatch(diff, /\{\{\w+\}\}/, 'and no placeholder is left in it');
 	t.doesNotMatch(diff, /^[-+] {6}range: /m, 'the range is unchanged');
 

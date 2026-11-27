@@ -11,6 +11,7 @@ import {
 import {
 	guessValues,
 	loadTemplate,
+	named,
 	normalize,
 	placeholders,
 	render,
@@ -104,10 +105,12 @@ async function resolve({ files, defaults }, name) {
 	if (!templateName) {
 		return { name, why: 'there is no template for it' };
 	}
-	const template = loadTemplate(templateName);
+	const loaded = loadTemplate(templateName);
 	const current = files.get(name);
 	const recovered = typeof current === 'string';
-	const guessed = recovered ? guessValues(template, normalize(current)) : {};
+	// the values are recovered from the template's own name too, when it fits; the file keeps a name that doesn't
+	const guessed = recovered ? guessValues(loaded, normalize(current)) : {};
+	const template = named(loaded, recovered ? normalize(current) : '');
 	// a blank value is no value: a blank `range` would be closed to `< N`, which tests every version below N
 	const values = Object.fromEntries(Object.entries(guessed).filter(([, v]) => v.trim()));
 	const unknown = placeholders(template).filter((p) => !Object.hasOwn(values, p));

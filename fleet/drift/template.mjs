@@ -64,6 +64,19 @@ export function render(text, values) {
 	return text.replace(placeholder, (match, name) => (Object.hasOwn(values, name) ? values[name] : match));
 }
 
+const topName = /^name:[^\n]*$/m;
+
+/**
+ * `template`, with the workflow name `actual` has, when that's its own: a name the template fills in (eg, with a node test file's label) that `actual`'s doesn't fit (eg, `'Tests: node.js'`, with none).
+ * A name that fits it is the template's, filled in with `actual`'s values, so a fix that changes them changes it too; and a name the template has as it is, it has to be.
+ * @type {(template: string, actual: string) => string}
+ */
+export function named(template, actual) {
+	const line = template.match(topName)?.[0] ?? '';
+	const own = actual.match(topName)?.[0];
+	return hasPlaceholder.test(line) && own && !compile(line).test(own) ? template.replace(topName, () => own) : template;
+}
+
 // for the diff of a file that doesn't match, recover what values we can, one template line at a time
 /** @type {(text: string, actual: string) => Record<string, string>} */
 export function guessValues(text, actual) {
