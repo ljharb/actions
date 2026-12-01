@@ -40,9 +40,38 @@ jobs:
       - name: 'get node version'
         id: node-version
         run: |
-          npm install --no-save @pkgjs/nv@0.2 semver@^7
-          echo "v=$(node -e "var v = require('./package.json').engines?.node; var nv = require('@pkgjs/nv'); var satisfies = require('semver/functions/satisfies'); v ? Promise.all([nv('lts/*'), nv(v)]).then(([[{ version }], vVersions]) => { if (satisfies(version, v)) { console.log('lts/*'); } else { const vVs = vVersions.filter((x) => x.version !== '22.5.0'); console.log(vVs[vVs.length - 1].version); } }) : console.log('lts/*')")" >> $GITHUB_OUTPUT
-          cat $GITHUB_OUTPUT
+          npm install --no-save semver@^7
+          v="$(node -e "
+            const range = require('./package.json').engines?.node;
+            if (!range) {
+              console.log('lts/*');
+            } else {
+              const semver = require('semver');
+              fetch('https://raw.githubusercontent.com/ljharb/actions/nodejs/index.json').then((res) => {
+                if (!res.ok) {
+                  throw new Error('fetching node versions failed: ' + res.status);
+                }
+                return res.json();
+              }).then((index) => {
+                const lts = semver.maxSatisfying(index.filter((x) => x.lts).map((x) => x.version), '*');
+                if (semver.satisfies(lts, range)) {
+                  console.log('lts/*');
+                } else {
+                  const latest = semver.maxSatisfying(index.map((x) => x.version).filter((x) => x !== 'v22.5.0'), range);
+                  if (!latest) {
+                    throw new Error('no node version satisfies ' + range);
+                  }
+                  console.log(semver.clean(latest));
+                }
+              });
+            }
+          ")"
+          if [ -z "${v}" ]; then
+            echo '::error::could not determine a node version'
+            exit 1
+          fi
+          echo "v=${v}" >> "${GITHUB_OUTPUT}"
+          cat "${GITHUB_OUTPUT}"
         shell: bash
 
   pretest:
