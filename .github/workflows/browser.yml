@@ -51,13 +51,6 @@ jobs:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
 
-      - uses: ljharb/actions/node/install@main
-        name: 'nvm install lts/* && npm install'
-        with:
-          node-version: lts/*
-          cache-node-modules-key: node_modules-${{ github.workflow }}-${{ github.action }}-${{ github.run_id }}
-          skip-ls-check: true
-
       - uses: browserstack/github-actions/setup-env@v1.0.4
         name: 'BrowserStack Env Setup'
         with:
@@ -66,49 +59,58 @@ jobs:
           build-name: ${{ inputs.sha }}
           project-name: ${{ env.GITHUB_REPOSITORY }}
 
-      - name: 'BrowserStack Local Tunnel Setup'  # Invokes the setup-local action
-        uses: browserstack/github-actions/setup-local@v1.0.4
-        with:
-          local-testing: start
-          username: ${{ secrets.username }}
-          access-key: ${{ secrets.accessKey }}
+      - parallel:
+          - uses: ljharb/actions/node/install@main
+            name: 'nvm install lts/* && npm install'
+            with:
+              node-version: lts/*
+              cache-node-modules-key: node_modules-${{ github.workflow }}-${{ github.action }}-${{ github.run_id }}
+              skip-ls-check: true
+
+          - name: 'BrowserStack Local Tunnel Setup'  # Invokes the setup-local action
+            uses: browserstack/github-actions/setup-local@v1.0.4
+            with:
+              local-testing: start
+              username: ${{ secrets.username }}
+              access-key: ${{ secrets.accessKey }}
+
+      - name: 'testling server'
+        id: server
+        run: npx testling --port=1234 -u
+        background: true
+        timeout-minutes: 10
 
       - name: 'run tests on browserstack'
         id: tests
-        uses: BerniWittmann/background-server-action@v1
-        with:
-          command: |
-            curl \
-              --silent \
-              --no-progress-bar \
-              -u "${username}:${accessKey}" \
-              -X POST \
-              -d '{ "os":"${{ matrix.os }}", "os_version":"${{ matrix.os-version }}", "url":"http://localhost:1234/__testling?show=true", "browserstack.local":"true", "browser":"${{ matrix.browser }}", "browser_version":"${{ matrix.browser-version }}"}' \
-              -H 'content-type: application/json' \
-              -o output.txt
-              https://api.browserstack.com/5/worker \
-            echo "json=$(cat output.txt)" >> $GITHUB_OUTPUT
-          start: npx testling --port=1234 -u
+        run: |
+          # any HTTP response means the server is up
+          curl --silent --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://localhost:1234/
+          body="$(jq --null-input --compact-output \
+            --arg os "${os}" \
+            --arg os_version "${os_version}" \
+            --arg browser "${browser}" \
+            --arg browser_version "${browser_version}" \
+            '{ "os": $os, "os_version": $os_version, "url": "http://localhost:1234/__testling?show=true", "browserstack.local": "true", "browser": $browser, "browser_version": $browser_version }')"
+          curl \
+            --silent \
+            --no-progress-bar \
+            -u "${username}:${accessKey}" \
+            -X POST \
+            -d "${body}" \
+            -H 'content-type: application/json' \
+            -o output.txt \
+            https://api.browserstack.com/5/worker
+          echo "json=$(cat output.txt)" >> "$GITHUB_OUTPUT"
         env:
           username: ${{ secrets.username }}
           accessKey: ${{ secrets.accessKey }}
+          os: ${{ matrix.os }}
+          os_version: ${{ matrix.os-version }}
+          browser: ${{ matrix.browser }}
+          browser_version: ${{ matrix.browser-version }}
 
-      # - name: 'run tests on browserstack'
-      #   id: tests
-      #   run: |
-      #     npx testling --port=1234 -u &
-      #     curl \
-      #       --silent \
-      #       -u "${username}:${accessKey}" \
-      #       -X POST \
-      #       -d '{ "os":"${{ matrix.os }}", "os_version":"${{ matrix.os-version }}", "url":"http://localhost:1234/__testling?show=true", "browserstack.local":"true", "browser":"${{ matrix.browser }}", "browser_version":"${{ matrix.browser-version }}"}' \
-      #       https://api.browserstack.com/5/worker \
-      #       -H 'content-type: application/json' \
-      #       -o - >> $GITHUB_OUTPUT
-      #     wait
-      #   env:
-      #     username: ${{ secrets.username }}
-      #     accessKey: ${{ secrets.accessKey }}
+      - name: 'stop testling server'
+        cancel: server
 
       - name: 'close browserstack session'
         if: steps.tests.outputs.json != ''
