@@ -91,8 +91,10 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: none
     outputs:
-      latest: ${{ steps.set-matrix.outputs.requireds }}
-      nonlatest: ${{ steps.set-matrix.outputs.optionals }}
+      latest: ${{ steps.node.outputs.requireds }}
+      nonlatest: ${{ steps.node.outputs.optionals }}
+      vlt-latest: ${{ steps.vlt.outputs.requireds }}
+      bun-latest: ${{ steps.bun.outputs.requireds }}
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2
@@ -107,74 +109,37 @@ jobs:
             registry.npmjs.org:443
             actions-results-receiver-production.githubapp.com:443
 
-      - uses: ljharb/actions/node/matrix@main
-        id: set-matrix
-        with:
-          versionsAsRoot: true
-          type: ${{ inputs.type }}
-          # node 5 shipped no win-x64 binary on nodejs.org, so nvm can't install it; drop it on Windows
-          preset: ${{ startsWith(inputs.os, 'windows') && format('{0} <5 || {0} >=6', inputs.range) || inputs.range }}
-          notable: ${{ inputs.notable || '' }}
+      - parallel:
+          - uses: ljharb/actions/node/matrix@main
+            id: node
+            with:
+              versionsAsRoot: true
+              type: ${{ inputs.type }}
+              # node 5 shipped no win-x64 binary on nodejs.org, so nvm can't install it; drop it on Windows
+              preset: ${{ startsWith(inputs.os, 'windows') && format('{0} <5 || {0} >=6', inputs.range) || inputs.range }}
+              notable: ${{ inputs.notable || '' }}
 
-  vlt-matrix:
-    runs-on: ubuntu-24.04
-    cache-mode: none
-    outputs:
-      latest: ${{ steps.set-matrix.outputs.requireds }}
-    steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@v2
-        with:
-          disable-sudo: true
-          egress-policy: audit
-          allowed-endpoints: >
-            github.com:443
-            raw.githubusercontent.com:443
-            nodejs.org:443
-            iojs.org:443
-            registry.npmjs.org:443
-            actions-results-receiver-production.githubapp.com:443
+          - uses: ljharb/actions/node/matrix@main
+            id: vlt
+            with:
+              versionsAsRoot: true
+              type: ${{ inputs.type }}
+              empty: ${{ contains(inputs.range, '-') }}
+              preset: "${{ inputs.range }} >=22" # vlt is `20 || >= 22`
+              notable: ${{ inputs.notable || '' }}
 
-      - uses: ljharb/actions/node/matrix@main
-        id: set-matrix
-        with:
-          versionsAsRoot: true
-          type: ${{ inputs.type }}
-          empty: ${{ contains(inputs.range, '-') }}
-          preset: "${{ inputs.range }} >=22" # vlt is `20 || >= 22`
-          notable: ${{ inputs.notable || '' }}
-
-  bun-matrix:
-    runs-on: ubuntu-24.04
-    cache-mode: none
-    outputs:
-      latest: ${{ steps.set-matrix.outputs.requireds }}
-    steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@v2
-        with:
-          disable-sudo: true
-          egress-policy: audit
-          allowed-endpoints: >
-            github.com:443
-            raw.githubusercontent.com:443
-            nodejs.org:443
-            iojs.org:443
-            registry.npmjs.org:443
-            actions-results-receiver-production.githubapp.com:443
-
-      - uses: ljharb/actions/node/matrix@main
-        id: set-matrix
-        with:
-          versionsAsRoot: true
-          type: ${{ inputs.type }}
-          empty: ${{ contains(inputs.range, '-') }}
-          preset: '${{ inputs.range }} >= 22' # only run bun install on node 22+
-          notable: ${{ inputs.notable || '' }}
+          - uses: ljharb/actions/node/matrix@main
+            id: bun
+            with:
+              versionsAsRoot: true
+              type: ${{ inputs.type }}
+              empty: ${{ contains(inputs.range, '-') }}
+              preset: '${{ inputs.range }} >= 22' # only run bun install on node 22+
+              notable: ${{ inputs.notable || '' }}
 
   vlt-latest:
-    if: ${{ needs.vlt-matrix.outputs.latest != '[]' }}
-    needs: [build, vlt-matrix]
+    if: ${{ needs.matrix.outputs.vlt-latest != '[]' }}
+    needs: [build, matrix]
     name: 'latest (vlt i)'
     runs-on: ${{ inputs.os }}
     cache-mode: read
@@ -184,7 +149,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: ${{ fromJson(needs.vlt-matrix.outputs.latest) }}
+        node-version: ${{ fromJson(needs.matrix.outputs.vlt-latest) }}
 
     steps:
       - name: Harden Runner
@@ -255,8 +220,8 @@ jobs:
           flag-name: run ${{ join(matrix.*, ' - ') }}
 
   bun-latest:
-    if: ${{ needs.bun-matrix.outputs.latest != '[]' }}
-    needs: [build, bun-matrix]
+    if: ${{ needs.matrix.outputs.bun-latest != '[]' }}
+    needs: [build, matrix]
     name: 'latest (bun i)'
     runs-on: ${{ inputs.os }}
     cache-mode: read
@@ -266,7 +231,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: ${{ fromJson(needs.bun-matrix.outputs.latest) }}
+        node-version: ${{ fromJson(needs.matrix.outputs.bun-latest) }}
 
     steps:
       - name: Harden Runner
