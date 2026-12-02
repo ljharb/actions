@@ -100,14 +100,18 @@ jobs:
         with:
           persist-credentials: false
           show-progress: false
-      - run: bun install
       - name: 'restore build output'
+        id: restore-build-output
         uses: actions/cache/restore@v6
         with:
           path: ${{ inputs.build-output-dir }}
           key: build-output-${{ github.workflow }}-${{ github.action }}-${{ github.run_id }}
         if: ${{ inputs.build-command != '' && inputs.build-output-dir != '' }}
+        background: true
+      - run: bun install
       - run: cp $(which bun) $(which node)
+      - name: 'wait for build output'
+        wait: restore-build-output
       - run: ${{ inputs.command }}
       - uses: codecov/codecov-action@v7.0.0
         if: ${{ inputs.coverage == 'codecov' }}

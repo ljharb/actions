@@ -117,6 +117,14 @@ jobs:
         with:
           persist-credentials: false
           show-progress: false
+      - name: 'restore build output'
+        id: restore-build-output
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ inputs.build-output-dir }}
+          key: build-output-${{ github.workflow }}-${{ github.action }}-${{ github.run_id }}
+        if: ${{ inputs.build-command != '' && inputs.build-output-dir != '' }}
+        background: true
       - uses: ljharb/actions/node/install@main
         name: 'nvm install ${{ matrix.node-version }} && npm install'
         with:
@@ -125,12 +133,8 @@ jobs:
           skip-ls-check: ${{ inputs.skip-ls-check || startsWith(matrix.node-version, '0') && 'true' || 'false' }}
       - run: echo "PACKAGE_JSON=$(jq -c . < package.json)" >> $GITHUB_ENV
 
-      - name: 'restore build output'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ inputs.build-output-dir }}
-          key: build-output-${{ github.workflow }}-${{ github.action }}-${{ github.run_id }}
-        if: ${{ inputs.build-command != '' && inputs.build-output-dir != '' }}
+      - name: 'wait for build output'
+        wait: restore-build-output
 
       - if: ${{ startsWith(fromJson(env.PACKAGE_JSON).name, '@') && startsWith(matrix.node-version, '0.') && ! startsWith(matrix.node-version, '0.1') }}
         run: eval $(node -e 'console.log(require("./package.json").scripts["${{ inputs.command }}".slice(8)])')
