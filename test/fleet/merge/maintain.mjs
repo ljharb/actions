@@ -260,7 +260,7 @@ function failedIn(head, files) {
 		[head]: {
 			checkRuns: [{
 				id: 1,
-				name: 'tests / engines',
+				name: 'tests / pretest',
 				status: 'completed',
 				conclusion: 'failure',
 			}],
@@ -1309,7 +1309,7 @@ test('maintain: a `fleet/workflows` PR whose CI fails only as its baseâ€™s tipâ€
 	// a failure in `node-pretest.yml` that the base's tip has too, in the same job, and in the same way
 	/** @type {(id: number, suite: number) => Runs} */
 	const broken = (id, suite) => ({
-		checkRuns: [{ id, name: 'tests / engines', status: 'completed', conclusion: 'failure', check_suite: { id: suite } }], // eslint-disable-line camelcase
+		checkRuns: [{ id, name: 'tests / pretest', status: 'completed', conclusion: 'failure', check_suite: { id: suite } }], // eslint-disable-line camelcase
 		runs: [{ id: id + 1, path: pretest, conclusion: 'failure', check_suite_id: suite, jobs: [] }], // eslint-disable-line camelcase
 	});
 	const optional = await scenario(together(broken(400, 600), actionsRun(300, aught, { 'tests / non-latest - 8.x': 'passed' })), together(broken(150, 500), actionsRun(100, aught, { 'tests / non-latest - 8.x': 'hidden', 'tests / non-latest - 0.9': 'optional', 'tests / latest': 'passed' })));

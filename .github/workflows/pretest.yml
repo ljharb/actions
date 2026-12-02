@@ -90,6 +90,7 @@ jobs:
             nodejs.org:443
             iojs.org:443
             registry.npmjs.org:443
+            actions-results-receiver-production.githubapp.com:443
 
       - uses: actions/checkout@v7
         with:
@@ -99,44 +100,23 @@ jobs:
         name: 'nvm install ${{ needs.determine-node-version.outputs.node-version }} && npm install'
         with:
           node-version: ${{ needs.determine-node-version.outputs.node-version }}
-      - run: npm run pretest
 
-  posttest:
-    runs-on: ubuntu-24.04
-    needs: [determine-node-version]
-
-    steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@v2
-        with:
-          disable-sudo: true
-          egress-policy: audit
-          allowed-endpoints: >
-            github.com:443
-            raw.githubusercontent.com:443
-            nodejs.org:443
-            iojs.org:443
-            registry.npmjs.org:443
-
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          show-progress: false
-      - uses: ljharb/actions/node/install@main
-        name: 'nvm install ${{ needs.determine-node-version.outputs.node-version }} && npm install'
-        with:
-          node-version: ${{ needs.determine-node-version.outputs.node-version }}
-      - run: npm run posttest
-
-  engines:
-    if: ${{ ! inputs.skip-engines }}
-    runs-on: ubuntu-24.04
-    needs: [determine-node-version]
-
-    steps:
-      - uses: ljharb/actions/node/engines@main
-        with:
-          node-version: ${{ needs.determine-node-version.outputs.node-version }}
+      # these only read the tree, so they share one checkout and install
+      - parallel:
+          - name: pretest
+            run: npm run pretest
+          - name: posttest
+            run: npm run posttest
+          # mirrors `ljharb/actions/node/engines`
+          - name: engines
+            if: ${{ ! inputs.skip-engines }}
+            run: npx ls-engines --production --no-current
+          # mirrors `ljharb/actions/node/prepublish`
+          - name: prepublish
+            run: |
+              npm run --if-present prepublishOnly
+              npm run --if-present prepublish
+              npm run --if-present postpublish
 
   pack:
     if: ${{ ! inputs.skip-pack }}
@@ -145,14 +125,5 @@ jobs:
 
     steps:
       - uses: ljharb/actions/node/pack@main
-        with:
-          node-version: ${{ needs.determine-node-version.outputs.node-version }}
-
-  prepublish:
-    runs-on: ubuntu-24.04
-    needs: [determine-node-version]
-
-    steps:
-      - uses: ljharb/actions/node/prepublish@main
         with:
           node-version: ${{ needs.determine-node-version.outputs.node-version }}
