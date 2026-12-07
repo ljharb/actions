@@ -678,7 +678,7 @@ test('ciStatus: the workflow files that failed', async (t) => {
 		ci: {
 			h1: {
 				checkRuns: [
-					checkRun('pretest', 'success', { ...actions, annotations: [{ annotation_level: 'failure', message: 'Process completed with exit code 1.' }] }), // eslint-disable-line camelcase
+					checkRun('engines', 'success', { ...actions, annotations: [{ annotation_level: 'failure', message: 'Process completed with exit code 1.' }] }), // eslint-disable-line camelcase
 					checkRun('fine', 'success', actions),
 					checkRun('lost', 'success', { ...actions, id: 40, annotations: [{ annotation_level: 'failure', message: 'lost' }] }), // eslint-disable-line camelcase
 					checkRun('nowhere', 'success', actions),
@@ -686,7 +686,7 @@ test('ciStatus: the workflow files that failed', async (t) => {
 					checkRun('unknown', 'failure', { ...actions, check_suite: { id: 501 } }), // eslint-disable-line camelcase
 				],
 				runs: [
-					{ id: 8, path: '.github/workflows/node-pretest.yml', jobs: [job('pretest', [], 8), job('fine', [], 8)] },
+					{ id: 8, path: '.github/workflows/node-pretest.yml', jobs: [job('engines', [], 8), job('fine', [], 8)] },
 					{ id: 9, path: '.github/workflows/other.yml', jobs: [job('lost', [], 10), job('nowhere', [{ name: 'a', conclusion: 'failure' }], 99)] },
 					{
 						id: 11,
@@ -709,7 +709,7 @@ test('ciStatus: the workflow files that failed', async (t) => {
 		[
 			{ file: '.github/workflows/node-aught.yml', job: 'optional', messages: ['failure'] },
 			{ file: null, job: 'unknown', messages: ['failure'] },
-			{ file: '.github/workflows/node-pretest.yml', job: 'pretest', messages: ['Process completed with exit code 1.'] },
+			{ file: '.github/workflows/node-pretest.yml', job: 'engines', messages: ['Process completed with exit code 1.'] },
 			{ file: null, job: 'lost', messages: ['lost'] },
 			{ file: null, job: 'nowhere', messages: ['step a: failure'] },
 		],
@@ -721,7 +721,7 @@ test('ciStatus: a failed check run’s workflow file is that of the workflow run
 	t.deepEqual(
 		await classify(t, {
 			checkRuns: [
-				checkRun('pretest', 'failure', { check_suite: { id: 500 } }), // eslint-disable-line camelcase
+				checkRun('engines', 'failure', { check_suite: { id: 500 } }), // eslint-disable-line camelcase
 				checkRun('elsewhere', 'failure', { check_suite: { id: 999 } }), // eslint-disable-line camelcase
 				checkRun('suiteless', 'failure'),
 			],
@@ -737,7 +737,7 @@ test('ciStatus: a failed check run’s workflow file is that of the workflow run
 		}),
 		{
 			kind: 'failed',
-			failures: [f('pretest', 'failure'), f('elsewhere', 'failure'), f('suiteless', 'failure')],
+			failures: [f('engines', 'failure'), f('elsewhere', 'failure'), f('suiteless', 'failure')],
 			files: ['.github/workflows/node-pretest.yml'],
 		},
 		'a check run in a workflow run’s check suite adds that run’s file; one in a check suite no workflow run is of, or in none, adds none',
