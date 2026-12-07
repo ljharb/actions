@@ -1,16 +1,24 @@
 import { loadTemplate, templateFor } from '../drift/template.mjs';
 import { calledWorkflows, declaredInputs } from '../drift/inputs.mjs';
+import {
+	countField,
+	fields as protectionFields,
+	isField,
+	maxReviewCount,
+} from '../protection/settings.mjs';
 import { code } from './markdown.mjs';
 
+/** @import { Pins } from '../protection/settings.mjs' */
 /**
  * @typedef {{
  *   workflows: false | Record<string, boolean>,
  *   readme: boolean,
+ *   protection?: false | Pins,
  *   keep?: Record<string, string[]>,
  * }} Config
  */
 
-/** @type {{ [K in Exclude<keyof Config, 'readme'>]-?: Exclude<Config[K], false | undefined> }} */
+/** @type {{ [K in Exclude<keyof Config, 'readme' | 'protection'>]-?: Exclude<Config[K], false | undefined> }} */
 const defaults = {
 	workflows: {},
 	keep: {},
@@ -66,8 +74,45 @@ function parseKeep(keep, account) {
 }
 
 /**
+ * Why `value` can't be what an account's defaults pin `key` of `protection` to, if it can't.
+ * @type {(key: string, value: unknown) => string | null}
+ */
+function pinError(key, value) {
+	if (key === 'protected') {
+		return value === true ? null : '`protection.protected` can only be `true`: the branch protection drift report never removes protection';
+	}
+	if (!isField(key)) {
+		return `\`protection\` has no setting ${code(key)}; it can pin ${['protected'].concat(protectionFields).map(code).join(', ')}`;
+	}
+	if (key === countField) {
+		return Number.isInteger(value) && Number(value) >= 0 && Number(value) <= maxReviewCount ? null : `\`protection.${countField}\` must be a whole number from 0 to ${maxReviewCount}`;
+	}
+	return typeof value === 'boolean' ? null : `\`protection.${key}\` must be a boolean`;
+}
+
+/** @type {(protection: unknown, account: boolean) => { protection?: false | Pins, errors: string[] }} */
+function parseProtection(protection, account) {
+	if (typeof protection === 'boolean') {
+		// `true` pins nothing
+		return { protection: protection && {}, errors: [] };
+	}
+	if (!protection || typeof protection !== 'object' || Array.isArray(protection)) {
+		return { errors: ['`protection` must be a boolean, or, in an account’s defaults, an object of the settings it pins'] };
+	}
+	if (!account) {
+		return { errors: ['`protection` can only pin settings in the account’s defaults (`ljharb-actions.json` in its `.github` repository), so that all of its repositories are checked against the same ones; a repository’s own file can only set it to `true` or `false`'] };
+	}
+	const errors = Object.entries(protection).flatMap(([key, value]) => {
+		const error = pinError(key, value);
+		return error ? [error] : [];
+	});
+	// an invalid pin leaves nothing pinned, rather than some of it
+	return errors.length > 0 ? { errors } : { protection: { ...protection }, errors };
+}
+
+/**
  * Only the keys a file actually sets, so that a repository's own file can be merged over its account's defaults.
- * With `account`, it's an account's defaults, which can't set what only applies to one repository (`keep`).
+ * With `account`, it's an account's defaults, which can't set what only applies to one repository (`keep`), and are the only ones that can pin what `protection` checks.
  * @type {(text: string | null | undefined, file: string, options?: { account?: boolean }) => { config: Partial<Config>, error: string | null }}
  */
 export function parseConfig(text, file, { account = false } = {}) {
@@ -114,6 +159,12 @@ export function parseConfig(text, file, { account = false } = {}) {
 		}
 	}
 
+	if ('protection' in raw) {
+		const parsed = parseProtection(raw.protection, account);
+		Object.assign(config, parsed.protection === undefined ? {} : { protection: parsed.protection });
+		errors.push(...parsed.errors);
+	}
+
 	if ('keep' in raw) {
 		const kept = parseKeep(raw.keep, account);
 		if (kept.keep) {
@@ -145,12 +196,25 @@ function mergeKey(account, own, fallback) {
 	};
 }
 
+/**
+ * Whether the branch protection drift report checks a repository (`false` when it doesn't), and what's pinned (see `Pins`): checked unless either opts out, as with `readme`; what's pinned is only ever its account's, and unset when nothing is.
+ * @type {(account: Config['protection'], own: Config['protection']) => Config['protection']}
+ */
+function mergeProtection(account, own) {
+	if (own === false || (own === undefined && account === false)) {
+		return false;
+	}
+	return account || void undefined;
+}
+
 /** @type {(account: Partial<Config>, own: Partial<Config>) => Config} */
 export function mergeConfig(account, own) {
+	const protection = mergeProtection(account.protection, own.protection);
 	return {
 		workflows: mergeKey(account.workflows, own.workflows, defaults.workflows),
 		// a repository's own setting wins, then its account's; checked unless either opts out
 		readme: own.readme ?? account.readme ?? true,
+		...protection === undefined ? {} : { protection },
 		// only ever a repository's own
 		keep: Object.assign(Object.create(null), defaults.keep, own.keep),
 	};

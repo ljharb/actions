@@ -65,6 +65,7 @@ const permissionNames = {
 	actions: 'Actions',
 	statuses: 'Commit statuses',
 	workflows: 'Workflows',
+	administration: 'Administration',
 };
 
 /** @type {(error: unknown) => string} */
@@ -250,7 +251,7 @@ const ruleRefusal = /^(?:Protected branch update failed|Repository rule violatio
 
 /**
  * Fast-forwards `base` to `head`, which GitHub then marks the PR as merged by; never forced, so it's refused if `base` has moved on since.
- * A refusal's message (eg, from branch protection) names what refused it, which for a private repository is private: so for one (as a repository not said to be public is taken to be), only its HTTP status is kept. For a public one, GitHub's message is quoted, inert (see `code`), so that it says exactly which rule refused it (the App can't read classic branch protection itself: that needs the Administration permission), with how to fix that when it's a rule; without one, it's as for a private one.
+ * A refusal's message (eg, from branch protection) names what refused it, which for a private repository is private: so for one (as a repository not said to be public is taken to be), only its HTTP status is kept. For a public one, GitHub's message is quoted, inert (see `code`), so that it says exactly which rule refused it (`/merge`'s tokens can't read classic branch protection: that needs the Administration permission, which only the branch protection drift report asks for), with how to fix that when it's a rule; without one, it's as for a private one.
  * @type {(octokit: Octokit, target: Target, repo?: { private?: boolean }) => Promise<void>}
  */
 export async function fastForward(

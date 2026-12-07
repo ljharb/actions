@@ -16,6 +16,7 @@ import {
 /** @import { Filters } from '../../../fleet/commands/syntax.mjs' */
 /** @import { Category } from '../../../fleet/drift/fix.mjs' */
 /** @import { Category as ReadmeCategory } from '../../../fleet/readme/readme.mjs' */
+/** @import { Category as ProtectionCategory } from '../../../fleet/protection/settings.mjs' */
 
 /** @type {(filters: Partial<Record<'repositories' | 'accounts' | 'files', string[]> & { categories?: Category[] }>) => Filters} */
 function filters({
@@ -131,7 +132,7 @@ test('legend: `/merge`', (t) => {
 	t.end();
 });
 
-/** @type {(filters: Partial<Record<'repositories' | 'accounts' | 'files', string[]> & { categories?: (Category | ReadmeCategory)[] }>) => Filters} */
+/** @type {(filters: Partial<Record<'repositories' | 'accounts' | 'files', string[]> & { categories?: (Category | ReadmeCategory | ProtectionCategory)[] }>) => Filters} */
 function anyFilters({
 	repositories = [], accounts = [], files = [], categories = [],
 }) {
@@ -261,6 +262,55 @@ test('legend: the README drift report', (t) => {
 	t.equal(legend(), legend({ report: 'workflows' }), 'by default, the workflow drift report’s');
 	t.ok(legend().includes('workflow drift report issue'), 'which is about that issue');
 	t.notOk(legend().includes('`fleet/readme`'), 'and not the README drift report’s branch');
+	t.end();
+});
+
+test('parseCommand: the branch protection drift report', (t) => {
+	t.deepEqual(parseCommand('/fix ljharb/a ljharb Unprotected settings checks', 'protection'), {
+		type: 'fix',
+		dryRun: false,
+		line: '/fix ljharb/a ljharb Unprotected settings checks',
+		filters: anyFilters({
+			repositories: ['ljharb/a'],
+			accounts: ['ljharb'],
+			categories: ['unprotected', 'settings', 'checks'],
+		}),
+	}, 'repositories, accounts, and its own kinds of discrepancy');
+	t.equal(parseCommand('/dry-run fix unprotected', 'protection').type, 'fix', 'with `/dry-run`');
+	[
+		['/merge ljharb', '`/merge` isn’t a command on the branch protection drift report’s issue: its `/fix` opens no PRs, so there are none to merge.'],
+		['/dry-run merge ljharb', '`/dry-run merge` isn’t a command on the branch protection drift report’s issue: its `/fix` opens no PRs, so there are none to merge.'],
+		['/fix rebase.yml', '`rebase.yml` is a filter only on the workflow drift report’s issue, not this one.'],
+		['/fix heading missing badges', '`heading`, `badges` are filters only on the README drift report’s issue, and `missing` is a filter only on the workflow drift report’s issue, not this one.'],
+	].forEach(([line, message]) => {
+		t.deepEqual(parseCommand(line, 'protection'), { type: 'error', message }, `${line}: is an error`);
+	});
+	t.deepEqual(parseCommand('/fix ljharb checks', 'readme'), { type: 'error', message: '`checks` is a filter only on the branch protection drift report’s issue, not this one.' }, 'its kinds of discrepancy are only its own');
+	t.deepEqual(parseCommand('/fix unprotected settings', 'workflows'), { type: 'error', message: '`unprotected`, `settings` are filters only on the branch protection drift report’s issue, not this one.' }, 'on either other report');
+	t.deepEqual(parseCommand('/fix checks', 'any'), {
+		type: 'fix',
+		dryRun: false,
+		line: '/fix checks',
+		filters: anyFilters({ categories: ['checks'] }),
+	}, 'and are filters of any report’s');
+	t.deepEqual(parseCommand('/merge ljharb', 'any').type, 'merge', 'where `/merge` still is a command');
+	t.end();
+});
+
+test('legend: the branch protection drift report', (t) => {
+	const text = legend({ report: 'protection' });
+	t.ok(text.startsWith('### Commands\n'), 'a section of its own');
+	['branch protection drift report', '`/fix <filters>`', '`/dry-run fix <filters>`', '`unprotected`', '`settings`', '`checks`', 'no PR', 'write access'].forEach((example) => {
+		t.ok(text.includes(example), `mentions ${example}`);
+	});
+	['`/merge <filters>`', '`fleet/workflows`', '`fleet/readme`', '`heading`', '`missing`', '.yml'].forEach((other) => {
+		t.notOk(text.includes(other), `doesn’t mention ${other}`);
+	});
+	const fixes = text.match(/^- `\/(?:dry-run )?fix [^`<]+`/gm) ?? [];
+	t.equal(fixes.length, 3, 'with three `/fix` examples');
+	fixes.forEach((example) => {
+		t.equal(parseCommand(example.slice(3, -1), 'protection').type, 'fix', `${example.slice(2)} is a valid command there`);
+	});
 	t.end();
 });
 

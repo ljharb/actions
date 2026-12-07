@@ -1,0 +1,214 @@
+import path from 'path';
+
+import test from 'tape';
+
+import { marker } from '../../../fleet/protection/marker.mjs';
+import { installedRepo, privateKey } from '../lib/helpers/github.mjs';
+import { runChild } from '../drift/helpers/child.mjs';
+import { standardWorkflows } from '../drift/helpers/states.mjs';
+import { protection, standardChecks } from './helpers.mjs';
+
+/** @import { Scenario, RepoSpec, Recorded } from '../lib/helpers/github.mjs' */
+/** @import { ChildResult } from '../drift/helpers/child.mjs' */
+/** @import { ChildScenario } from '../drift/helpers/preload.mjs' */
+/** @import { Test } from 'tape' */
+
+const script = path.join('fleet', 'protection', 'index.mjs');
+const bot = { login: 'fleet-bot[bot]' };
+
+/** @type {(options?: { isPrivate?: boolean, config?: string }) => RepoSpec} */
+function repo({ isPrivate = false, config } = {}) {
+	return {
+		data: {
+			isArchived: false,
+			isPrivate,
+			defaultBranchRef: { name: 'main' },
+			config: config ? { text: config } : null,
+			packageJson: { text: JSON.stringify({ name: 'pkg', version: '1.0.0' }) },
+			root: { entries: [{ name: 'package.json', mode: 0o100644 }] },
+			workflows: { entries: standardWorkflows().map(({ name, text }) => ({ name, type: 'blob', object: { text } })) },
+		},
+	};
+}
+
+/** @type {(github: Scenario, options?: { env?: Record<string, string>, extra?: ChildScenario }) => ChildResult} */
+function run(github, { env = {}, extra = {} } = {}) {
+	return runChild([script], {
+		scenario: { github, ...extra },
+		env: {
+			'INPUT_APP-ID': '1234',
+			'INPUT_PRIVATE-KEY': privateKey(),
+			INPUT_ACCOUNTS: 'ljharb',
+			'INPUT_DRY-RUN': 'false',
+			'INPUT_GIST-TOKEN': 'ghp_gist',
+			GITHUB_REPOSITORY: 'ljharb/actions',
+			GITHUB_REPOSITORY_OWNER: 'ljharb',
+			GITHUB_RUN_ID: '42',
+			...env,
+		},
+	});
+}
+
+/** @type {(requests: Recorded[]) => Recorded[]} */
+function gistWrites(requests) {
+	return requests.filter((r) => r.method !== 'GET' && (/^\/gists/).test(r.path));
+}
+
+/** @type {(t: Test, requests: Recorded[]) => string} */
+function gistContent(t, requests) {
+	const writes = gistWrites(requests);
+	t.equal(writes.length, 1, 'writes the gist once');
+	return String(writes[0]?.body.files['branch-protection-drift.md'].content);
+}
+
+/** @type {(requests: Recorded[]) => Recorded[]} */
+function issueWrites(requests) {
+	return requests.filter((r) => r.method !== 'GET' && (/^\/repos\/[^/]+\/[^/]+\/issues/).test(r.path));
+}
+
+const names = [
+	'a',
+	'b',
+	'c',
+	'drifted',
+	'bare',
+	'failing',
+	'secret',
+	'optout',
+];
+
+/** @type {Scenario} */
+const github = {
+	installations: [{ id: 1, account: { login: 'ljharb' } }],
+	installationRepos: { 1: names.map((n) => installedRepo('ljharb', n, { private: n === 'secret' })) },
+	accounts: { ljharb: { text: JSON.stringify({ protection: { required_linear_history: true } }) } }, // eslint-disable-line camelcase
+	repos: Object.fromEntries(names.map((n) => [
+		`ljharb/${n}`,
+		repo({
+			isPrivate: n === 'secret',
+			config: n === 'optout' ? JSON.stringify({ protection: false }) : void undefined,
+		}),
+	])),
+	protection: {
+		'ljharb/a': protection(),
+		'ljharb/b': protection(),
+		'ljharb/c': protection(),
+		'ljharb/drifted': protection({ admins: false, linear: false, checks: standardChecks.slice(0, -1).concat('mine') }),
+		'ljharb/failing': { status: 403, body: { message: 'Resource not accessible by integration' } },
+		'ljharb/secret': protection({ admins: false }),
+		'ljharb/optout': null,
+	},
+	issues: [],
+};
+
+test('fleet/protection: reports each public repository whose protection differs from the fleet’s, and only counts private ones', (t) => {
+	const {
+		status,
+		stdout,
+		stderr,
+		requests,
+		summary,
+	} = run(github);
+
+	t.equal(stderr, '', 'nothing on stderr');
+	t.equal(status, 0, 'exits successfully');
+	t.match(stdout, /^4 of 7 repositories have discrepancies; the full report is https:\/\/gist\.github\.com\/new-gist; created https:\/\/github\.com\/created\/1$/m, 'counting every covered repository but the opted-out one');
+
+	const reads = requests.filter((r) => r.method === 'GET' && (/\/protection$/).test(r.path)).map((r) => r.path);
+	t.deepEqual(reads, names.filter((n) => n !== 'optout' && n !== 'secret').sort().concat('secret').map((n) => `/repos/ljharb/${n}/branches/main/protection`), 'reads each covered repository’s default branch’s protection, private ones last');
+	t.notOk(requests.some((r) => r.method !== 'GET' && (/\/protection$/).test(r.path)), 'and changes none');
+	const tokens = requests.filter((r) => (/\/access_tokens$/).test(r.path)).map((r) => r.body?.permissions);
+	t.ok(tokens.some((p) => p?.administration === 'read' && Object.keys(p).length === 2), 'with a token that can only read');
+
+	const [created] = issueWrites(requests);
+	t.equal(created?.body.title, 'Branch protection drift: 4 of 7 repositories', 'the issue’s title counts the same');
+	const body = String(created?.body.body);
+	t.ok(body.startsWith(marker), 'the issue is marked as the report');
+	t.ok(body.includes('4 have discrepancies (1 of them private, so not listed)'), 'with the private one only counted');
+	t.ok(body.includes('| `ljharb` | 3 | 1 | 1 | 1 | 1 |'), 'counting each kind of discrepancy per account: an unprotected repository’s is only that');
+
+	const full = gistContent(t, requests);
+	t.ok(full.includes('<code>required_linear_history</code>: <code>false</code> → <code>true</code> (pinned)'), 'a pinned setting is marked as pinned');
+	t.ok(full.includes('<code>enforce_admins</code>: <code>false</code> → <code>true</code><'), 'a setting the fleet agrees on isn’t');
+	t.ok(full.includes('<code>tests / pack</code>'), 'a missing check is listed');
+	t.notOk(full.includes('<code>mine</code>'), 'but not a check of its own');
+	t.ok(full.includes('ljharb/bare/settings/branches'), 'an unprotected repository is listed');
+	t.ok(full.includes('<code>could not be read (HTTP 403)</code>'), 'and one whose protection couldn’t be read, with only its HTTP status');
+	t.ok(full.includes('| `enforce_admins` | `true` | 3 of 4 |'), 'the consensus is from the public repositories that were read');
+	t.ok(full.includes('| `protected` | `true` | 4 of 5 |'), 'whether they’re protected too');
+	t.ok(full.includes('- `ljharb`: `required_linear_history`: `true`'), 'what each account pins');
+	t.ok(full.includes('- `node-pretest.yml`: `tests / pretest`'), 'and the checks each template requires');
+	t.notOk(full.includes('ljharb/a/'), 'a matching repository isn’t listed');
+	[['the log', stdout], ['the summary', summary], ['the issue', body], ['the gist', full]].forEach(([where, text]) => {
+		t.notOk(text.includes('ljharb/secret') || text.includes('ljharb/optout') || text.includes('Resource not accessible'), `${where} has no private or opted-out repository, nor GitHub’s message`);
+	});
+
+	t.end();
+});
+
+test('fleet/protection: an existing report is updated; with no discrepancies, it’s closed', (t) => {
+	const issue = {
+		number: 10,
+		user: bot,
+		state: 'open',
+		body: marker,
+		created_at: '2026-10-01T00:00:00Z', // eslint-disable-line camelcase
+		html_url: 'https://github.com/ljharb/actions/issues/10', // eslint-disable-line camelcase
+	};
+	const updated = run({ ...github, issues: [issue] }, { extra: { report: { comments: [] } } });
+	t.equal(updated.status, 0, 'exits successfully');
+	t.match(updated.stdout, /^4 of 7 repositories have discrepancies; the full report is https:\/\/gist\.github\.com\/new-gist; updated https:\/\/github\.com\/ljharb\/actions\/issues\/10$/m, 'updating the report');
+
+	const none = run({ installations: [], issues: [issue] }, { extra: { report: { comments: [] } } });
+	t.equal(none.status, 0, 'exits successfully');
+	t.match(none.stdout, /^0 of 0 repositories have discrepancies; the full report is https:\/\/gist\.github\.com\/new-gist; closed https:\/\/github\.com\/ljharb\/actions\/issues\/10$/m, 'closing the report when nothing was checked, and nothing failed');
+	t.equal(none.summary, 'No discrepancies.', 'the run summary says so');
+
+	const dry = run(github, { env: { 'INPUT_DRY-RUN': 'true' } });
+	t.equal(dry.status, 0, 'a dry run exits successfully');
+	t.deepEqual(issueWrites(dry.requests), [], 'and writes no issue');
+
+	t.end();
+});
+
+test('fleet/protection: failures', (t) => {
+	const noGist = run({}, { env: { 'INPUT_GIST-TOKEN': '' } });
+	t.equal(noGist.status, 1, 'a missing gist token fails');
+	t.deepEqual(noGist.requests, [], 'before any request');
+
+	const thrown = run({}, { env: { INPUT_ACCOUNTS: 'fleet-test-throw' }, extra: { throwStringOnSplit: 'fleet-test-throw' } });
+	t.equal(thrown.status, 1, 'a thrown non-Error fails');
+	t.match(thrown.stdout, /^::error::fleet-test-throw$/m, 'with the stringified value');
+
+	const missing = run({}, { env: { 'INPUT_APP-ID': '' } });
+	t.equal(missing.status, 1, 'a missing required input fails');
+	t.match(missing.stdout, /^::error::Error: Input required and not supplied: app-id$/m, 'with the error');
+
+	const gist = run({ ...github, gistError: { status: 403, body: { message: 'nope' } } });
+	t.equal(gist.status, 1, 'failing to write the gist fails');
+	t.match(gist.stdout, /^4 of 7 repositories have discrepancies; the full report could not be written to its gist; created /m, 'logging the outcome');
+
+	const failing = run({
+		installations: [{ id: 1, account: { login: 'ljharb' } }, { id: 2, account: { login: 'stranger' } }],
+		installationRepos: { 1: [] },
+		issues: [],
+	}, { env: { GITHUB_REPOSITORY_OWNER: '' } });
+	t.equal(failing.status, 0, 'a failure to discover some repositories doesn’t fail the run');
+	t.match(failing.stdout, /^::warning::installation 2: its account is not in the allowed accounts; skipped$/m, 'but warns about it');
+	t.match(failing.stdout, /^0 of 0 repositories have discrepancies; .*; created /m, 'and an incomplete run is reported, rather than closing the report');
+
+	t.end();
+});
+
+test('fleet/protection: a private repository whose account’s plan doesn’t offer classic protection to it isn’t checked, nor counted', (t) => {
+	const { status, stdout } = run({
+		...github,
+		protection: {
+			...github.protection,
+			'ljharb/secret': { status: 403, body: { message: 'Upgrade to GitHub Pro or make this repository public to enable this feature.' } },
+		},
+	});
+	t.equal(status, 0, 'exits successfully');
+	t.match(stdout, /^3 of 6 repositories have discrepancies; /m, 'neither a discrepancy, nor an error, nor counted at all');
+	t.end();
+});

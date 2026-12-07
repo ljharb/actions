@@ -88,7 +88,13 @@ Object.assign(requestDefaults, { retries: 0 });
  *   minimized?: string[],
  *   nodesError?: ErrorReply,
  *   minimizeFails?: string[],
+ *   protection?: Record<string, unknown>,
+ *   protectionWriteError?: ErrorReply,
  * }} Scenario
+ */
+/*
+ * `protection`, keyed by `owner/name`, is what reading a branch's protection there replies (unspecified, or `null`, a 404 saying it isn't protected): its protection, or an error; an array is what each read replies, in turn, its last one from then on.
+ * Writing it replies with what was written, or fails with `protectionWriteError`.
  */
 /**
  * The token user's gists, listed 100 to a page (as `per_page` asks), most recently updated first, with the names of their `files`;
@@ -261,9 +267,11 @@ export function mockGitHub(scenario, record) {
 		scope.get(/^\/gists(?:\?.*)?$/),
 		scope.post('/gists'),
 		scope.patch(/^\/gists\/[^/]+$/),
+		scope.get(/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+\/protection$/),
+		scope.put(/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+\/protection$/),
 	];
 
-	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist] = interceptors;
+	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist, readProtection, writeProtection] = interceptors;
 
 	installations.reply(handle(() => {
 		const reply = scenario.installations ?? [];
@@ -386,6 +394,26 @@ export function mockGitHub(scenario, record) {
 	};
 	createGist.reply(handle(({ body }) => gistReply('new-gist', body)));
 	updateGist.reply(handle(({ path, body }) => gistReply(path.split('/')[2], body)));
+
+	/** @type {Map<string, number>} */
+	const protectionReads = new Map();
+	readProtection.reply(handle(({ path }) => {
+		const repository = path.split('/').slice(2, 4).join('/');
+		const spec = scenario.protection?.[repository] ?? null;
+		const read = protectionReads.get(repository) ?? 0;
+		protectionReads.set(repository, read + 1);
+		/** @type {unknown[]} */
+		const replies = [];
+		const reply = replies.concat(spec).at(Array.isArray(spec) ? Math.min(read, spec.length - 1) : 0) ?? null;
+		if (reply === null) {
+			return [404, { message: 'Branch not protected' }];
+		}
+		return isErrorReply(reply) ? [reply.status, reply.body ?? { message: 'error' }] : [200, reply];
+	}));
+	writeProtection.reply(handle(({ body }) => {
+		const error = scenario.protectionWriteError;
+		return error ? [error.status, error.body ?? { message: 'error' }] : [200, body];
+	}));
 
 	return () => {
 		interceptors.forEach((i) => nock.removeInterceptor(i));

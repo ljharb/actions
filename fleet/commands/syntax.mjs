@@ -5,15 +5,18 @@ import {
 	relockBranch,
 } from '../lib/branches.mjs';
 import { code } from '../lib/markdown.mjs';
+import { categories as protectionCategories } from '../protection/settings.mjs';
 import { categories as readmeCategories } from '../readme/readme.mjs';
 
 /** @import { Category } from '../drift/fix.mjs' */
 /** @import { Category as ReadmeCategory } from '../readme/readme.mjs' */
+/** @import { Category as ProtectionCategory } from '../protection/settings.mjs' */
 /**
- * Which report a command is on: the workflow drift report, or the README drift report.
- * @typedef {'workflows' | 'readme'} Report
+ * Which report a command is on: the workflow drift report, the README drift report, or the branch protection drift report.
+ * @typedef {'workflows' | 'readme' | 'protection'} Report
  */
-/** @typedef {{ repositories: Set<string>, accounts: Set<string>, files: Set<string>, categories: Set<Category | ReadmeCategory> }} Filters */
+/** @typedef {Category | ReadmeCategory | ProtectionCategory} AnyCategory */
+/** @typedef {{ repositories: Set<string>, accounts: Set<string>, files: Set<string>, categories: Set<AnyCategory> }} Filters */
 /** @typedef {'fix' | 'merge'} Verb */
 /** @typedef {{ dryRun: boolean, line: string, filters: Filters }} Invocation */
 /** @typedef {{ type: 'none' } | { type: 'error', message: string } | Invocation & { type: 'fix' } | Invocation & { type: 'merge' }} Command */
@@ -24,8 +27,8 @@ export const workflowCategories = Object.freeze([
 ]);
 
 /**
- * What's particular to each report's commands: the kinds of discrepancy its filters take, whether they take file names, and the branches of the App's that its `/fix` opens PRs from and its `/merge` merges PRs from.
- * @type {Record<Report, { categories: readonly (Category | ReadmeCategory)[], files: boolean, fixBranch: string, mergeBranches: readonly string[] }>}
+ * What's particular to each report's commands: the kinds of discrepancy its filters take, whether they take file names, and the branches of the App's that its `/fix` opens PRs from (`null`, for one that opens none) and its `/merge` merges PRs from (none, for one without `/merge`).
+ * @type {Record<Report, { categories: readonly AnyCategory[], files: boolean, fixBranch: string | null, mergeBranches: readonly string[] }>}
  */
 export const reports = {
 	workflows: {
@@ -40,16 +43,26 @@ export const reports = {
 		fixBranch: readmeBranch,
 		mergeBranches: Object.freeze([readmeBranch]),
 	},
+	// its `/fix` changes protection through GitHub's API, without a PR, so there's nothing for a `/merge` to merge
+	protection: {
+		categories: protectionCategories,
+		files: false,
+		fixBranch: null,
+		mergeBranches: Object.freeze([]),
+	},
 };
 
 /** @type {readonly Report[]} */
-export const reportKinds = Object.freeze(['workflows', 'readme']);
+export const reportKinds = Object.freeze([
+	'workflows', 'readme', 'protection',
+]);
 
 // what each report is called, in a reply that says a filter is one of its
 /** @type {Record<Report, string>} */
 const reportNames = {
 	workflows: 'workflow drift report',
 	readme: 'README drift report',
+	protection: 'branch protection drift report',
 };
 // GitHub's rules for a login: alphanumerics and single hyphens, neither leading nor trailing, at most 39 characters
 const login = '[a-z\\d](?:[a-z\\d]|-(?=[a-z\\d])){0,38}';
@@ -80,17 +93,21 @@ export function reportBranches(branch) {
 
 /**
  * The filters each report's commands take; `any` is every report's at once, for reading a command on an issue without knowing which report it's on (their kinds of discrepancy never overlap), which is only ever for telling which repositories it's about, and which command it is (see `identify` in `./replies.mjs`, which doesn't tell a filter's kind apart).
- * @type {Record<Report | 'any', { categories: readonly (Category | ReadmeCategory)[], files: boolean }>}
+ * @type {Record<Report | 'any', { categories: readonly AnyCategory[], files: boolean }>}
  */
 const grammars = {
 	...reports,
 	any: {
-		categories: [...workflowCategories, ...readmeCategories],
+		categories: [
+			...workflowCategories,
+			...readmeCategories,
+			...protectionCategories,
+		],
 		files: true,
 	},
 };
 
-/** @type {(grammar: Report | 'any', token: string) => token is Category | ReadmeCategory} */
+/** @type {(grammar: Report | 'any', token: string) => token is AnyCategory} */
 function isCategory(grammar, token) {
 	return grammars[grammar].categories.some((category) => category === token);
 }
@@ -102,6 +119,23 @@ export function isVerb(word) {
 
 /** @type {(options?: { heading?: boolean, report?: Report }) => string} */
 export function legend({ heading = true, report = 'workflows' } = {}) {
+	if (report === 'protection') {
+		return [
+			...heading ? ['### Commands', ''] : [],
+			'Comment on the branch protection drift report issue with one of these as the first line of the comment:',
+			'',
+			'- `/fix <filters>`: in each repository this report covers that matches, change its default branch’s classic protection, through GitHub’s API (with no PR), to match the fleet’s consensus (and what its account’s defaults pin), and to require the checks the workflow templates run; everything else about it (eg, who can push, and the other checks it requires) is kept as it is.',
+			'- `/dry-run fix <filters>`: reply with what `/fix` would change, without changing anything.',
+			'',
+			'At least one filter is required. Each is, case-insensitively, a repository (`owner/name`), an account (`owner`), or a kind of discrepancy (`unprotected`, `settings`, or `checks`). Only the kinds of discrepancy given (any one of them) are fixed, in the repositories that match. There’s no `/merge`, since there are no PRs. For example:',
+			'',
+			'- `/dry-run fix owner`: what fixing everything in `owner`’s repositories would do',
+			'- `/fix owner/name checks`: add only the missing required checks, in only `owner/name`',
+			'- `/fix owner other-owner unprotected`: protect the unprotected default branches of `owner`’s and `other-owner`’s repositories',
+			'',
+			'Only people with write access to this repository can run them.',
+		].join('\n');
+	}
 	if (report === 'readme') {
 		return [
 			...heading ? ['### Commands', ''] : [],
@@ -160,6 +194,9 @@ export function parseCommand(body, grammar = 'workflows') {
 		return { type: 'error', message: `Unknown command: ${quote(line)}.` };
 	}
 	const name = dryRun ? `/dry-run ${verb}` : `/${verb}`;
+	if (verb === 'merge' && grammar !== 'any' && reports[grammar].mergeBranches.length === 0) {
+		return { type: 'error', message: `${code(name)} isn’t a command on the ${reportNames[grammar]}’s issue: its \`/fix\` opens no PRs, so there are none to merge.` };
+	}
 	const tokens = words.slice(dryRun ? 2 : 1).filter(Boolean);
 	if (tokens.length === 0) {
 		return { type: 'error', message: `${code(name)} needs at least one filter: every repository at once is too broad.` };

@@ -1,0 +1,108 @@
+import { selectKinds } from '../commands/select.mjs';
+import { code } from '../lib/markdown.mjs';
+import { repoOctokit } from '../lib/merge.mjs';
+import {
+	checkSafely,
+	fleetConsensus,
+	goalFor,
+	isCovered,
+	kindsOf,
+	readProtection,
+	readRepos,
+} from './check.mjs';
+import { expectedChecks } from './checks.mjs';
+import { isCategory, plan, putBody } from './settings.mjs';
+
+/** @import { RepoState, appAuth } from '../lib/app.mjs' */
+/** @import { Filters } from '../commands/syntax.mjs' */
+/** @import { Category, Change, Consensus, Plan, Value } from './settings.mjs' */
+/** @typedef {{ auth: ReturnType<typeof appAuth>, dryRun: boolean }} Context */
+/** @typedef {{ state: RepoState, agreed: Consensus, categories: Set<Category> | undefined }} Candidate */
+
+/**
+ * The repositories of `states` that the branch protection drift report covers that `filters` keep (see `selectKinds`), each with the fleet's consensus, read as the report reads it (so that `/fix` fixes what it reports: `states` are to be every repository the report reads), and the kinds of discrepancy to fix.
+ * @type {(auth: Context['auth'], states: RepoState[], filters: Filters) => Promise<Candidate[]>}
+ */
+export async function protectionCandidates(auth, states, filters) {
+	const covered = states.filter(isCovered);
+	const read = await readRepos(auth, covered);
+	const agreed = fleetConsensus(read);
+	return covered.flatMap((state, i) => {
+		const result = checkSafely(read[i], state, agreed);
+		const categories = selectKinds(state, result ? kindsOf(result) : null, filters, isCategory);
+		return categories === null ? [] : [
+			{
+				state, agreed, categories,
+			},
+		];
+	});
+}
+
+/** @type {(value: Value | undefined) => string} */
+function shown(value) {
+	return value === undefined ? 'unset' : code(String(value));
+}
+
+/** @type {(change: Change) => string} */
+function changeItem({
+	field,
+	actual,
+	expected,
+	pinned,
+}) {
+	return `${code(field)}: ${shown(actual)} → ${shown(expected)}${pinned ? ' (pinned)' : ''}`;
+}
+
+/** @type {(fixing: Plan) => string[]} */
+function changes({
+	unprotected,
+	settings,
+	checks,
+}) {
+	return (unprotected ? ['protects it'] : []).concat(
+		settings.map(changeItem),
+		checks.map((name) => `requires ${code(name)}`),
+	);
+}
+
+/**
+ * Fixes `state`'s default branch's protection (or, in a dry run, says how it would): the cell of the reply's table that says what it did.
+ * GitHub's PUT replaces the whole rule, so the fix is planned from the protection the branch has right then, read just before it's written, rather than what the report read: whatever's changed since, and everything the fix doesn't (eg, who can push, and the other checks it requires), is kept as it is. A write is never retried (see `retry` in `../lib/app.mjs`).
+ * @type {(context: Context, candidate: Candidate) => Promise<string>}
+ */
+export async function fixProtectionRepo(context, {
+	state,
+	agreed,
+	categories,
+}) {
+	const error = state.stateError ?? state.configError;
+	if (error) {
+		throw new Error(error);
+	}
+	const branch = String(state.defaultBranch);
+	const octokit = await repoOctokit(context.auth, state, { administration: context.dryRun ? 'read' : 'write' });
+	const current = await readProtection(octokit, {
+		owner: state.owner,
+		name: state.name,
+		branch,
+	});
+	const fixing = plan(current, goalFor(state, agreed), expectedChecks(state), categories);
+	if (fixing.next === null) {
+		return 'nothing to fix';
+	}
+	const done = changes(fixing).join('<br>');
+	if (context.dryRun) {
+		return `would change: ${done}`;
+	}
+	// as a route Octokit's types don't check, since they still require `contexts`, which `putBody` leaves out
+	await octokit.request({
+		method: 'PUT',
+		url: '/repos/{owner}/{repo}/branches/{branch}/protection',
+		owner: state.owner,
+		repo: state.name,
+		branch,
+		...putBody(fixing.next),
+		request: { retries: 0 }, // never retried (see `retry` in `fleet/lib/app.mjs`)
+	});
+	return `changed: ${done}`;
+}

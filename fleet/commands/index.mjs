@@ -6,15 +6,20 @@ import { checkSafely } from '../drift/check.mjs';
 import { marker as workflowMarker } from '../drift/marker.mjs';
 import {
 	appAuth,
+	appOctokit,
 	botLogin,
 	discover,
 	failureMessage,
 	isSkippedAccount,
 	parseAccounts,
 } from '../lib/app.mjs';
+import { accountLogin, awaitingApproval } from '../lib/installations.mjs';
 import { isReportAuthor, issueOctokit, legacyAuthor } from '../lib/issues.mjs';
 import { code, split } from '../lib/markdown.mjs';
 import { finishQueued, messageOf } from '../lib/merge.mjs';
+import { fixProtectionRepo, protectionCandidates } from '../protection/apply.mjs';
+import { permissions as protectionPermissions } from '../protection/check.mjs';
+import { marker as protectionMarker } from '../protection/marker.mjs';
 import { fixReadmeRepo } from '../readme/apply.mjs';
 import { checkReadmeSafely } from '../readme/check.mjs';
 import { marker as readmeMarker } from '../readme/marker.mjs';
@@ -64,6 +69,7 @@ const runURL = `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_
 const markers = {
 	workflows: workflowMarker,
 	readme: readmeMarker,
+	protection: protectionMarker,
 };
 
 /**
@@ -195,17 +201,17 @@ function replyBodies({
 }
 
 /**
- * Every repository the App is installed on, in an allowed account; how many installations couldn't be read; and the logins of the accounts whose installation is waiting on them to approve the App's permissions (see `discover`).
- * @type {(auth: Context['auth']) => Promise<{ states: RepoState[], unread: number, waiting: string[] }>}
+ * Every repository the App is installed on, in an allowed account; how many installations couldn't be read; and the logins of the accounts whose installation is waiting on them to approve the App's permissions, or those a command `needs` (see `discover`).
+ * @type {(auth: Context['auth'], needs?: Record<string, string>) => Promise<{ states: RepoState[], unread: number, waiting: string[] }>}
  */
-async function installed(auth) {
+async function installed(auth, needs = {}) {
 	const accounts = parseAccounts(core.getInput('accounts'), process.env.GITHUB_REPOSITORY_OWNER || '');
 	// without source accounts, only repositories the App is installed on are discovered: it can't change any other
 	const {
 		states,
 		failures,
 		waiting,
-	} = await discover(auth, accounts);
+	} = await discover(auth, accounts, { needs });
 	failures.forEach(({ scope, message }) => {
 		core.warning(`${scope}: ${message}`);
 	});
@@ -276,6 +282,54 @@ async function runReadme(context, command) {
 			what: context.dryRun
 				? 'a dry run, so nothing was changed'
 				: `from each repository’s \`${reports.readme.fixBranch}\` branch`,
+			rows,
+			failures: unread,
+			waiting,
+		}),
+		failed,
+	};
+}
+
+/**
+ * Of the installations `states` are in, the ids of those that have approved `wanted` (see `awaitingApproval`); how many can't, since the App itself lacks it; and the logins of the accounts whose installation is waiting on them to approve it.
+ * @type {(auth: Context['auth'], states: RepoState[], wanted: Record<string, string>) => Promise<{ ids: Set<number>, unread: number, waiting: string[] }>}
+ */
+async function approving(auth, states, wanted) {
+	const app = await appOctokit(auth);
+	const ids = new Set(states.map((s) => s.installationId));
+	const installations = (await app.paginate('GET /app/installations', { per_page: 100 })).filter((i) => ids.has(i.id)); // eslint-disable-line camelcase
+	const {
+		ready,
+		waiting,
+		failures,
+	} = await awaitingApproval(app, installations, wanted);
+	failures.forEach(({ scope, message }) => {
+		core.warning(`${scope}: ${message}`);
+	});
+	return {
+		ids: new Set(ready.map((i) => i.id)),
+		unread: failures.length,
+		waiting: waiting.map(accountLogin),
+	};
+}
+
+/** @type {(context: Context, command: Run) => Promise<{ bodies: string[], failed: number }>} */
+async function runProtection(context, command) {
+	// the fleet's consensus is the report's, so it's read from the same repositories, with the same permissions, as the report reads them
+	const read = await installed(context.auth, protectionPermissions);
+	const all = await protectionCandidates(context.auth, read.states, command.filters);
+	// but writing protection takes the Administration permission's write level, which an installation may not have approved, though it reads with it: its repositories still count towards the consensus, but aren't fixed
+	const writable = context.dryRun ? null : await approving(context.auth, read.states, { administration: 'write' });
+	const candidates = writable ? all.filter(({ state }) => writable.ids.has(state.installationId)) : all;
+	const unread = read.unread + (writable?.unread ?? 0);
+	const waiting = read.waiting.concat(writable?.waiting ?? []);
+	const { rows, failed } = await fixEach(candidates, (candidate) => fixProtectionRepo({ auth: context.auth, dryRun: context.dryRun }, candidate));
+	return {
+		bodies: replyBodies({
+			command,
+			what: context.dryRun
+				? 'a dry run, so nothing was changed'
+				: 'to each repository’s default branch’s protection, through GitHub’s API',
 			rows,
 			failures: unread,
 			waiting,
@@ -356,7 +410,7 @@ function summaryOf(bodies, posted) {
 }
 
 /**
- * Which report `issue` is (the workflow drift report, or the README drift report), if it's one: marked as it, and opened by the App's bot, or by GitHub Actions' bot before the App wrote the report (which the App adopted).
+ * Which report `issue` is (the workflow drift report, the README drift report, or the branch protection drift report), if it's one: marked as it, and opened by the App's bot, or by GitHub Actions' bot before the App wrote the report (which the App adopted).
  * Only the App's bot needs looking up, so only an issue by anyone else costs a request.
  * @type {(issue: Record<string, any> | undefined, auth: ReturnType<typeof appAuth>) => Promise<Report | null>}
  */
@@ -542,7 +596,12 @@ async function perform(options) {
 	if (command.type === 'merge') {
 		result = await merge(options, command);
 	} else {
-		const { bodies, failed } = await (report === 'readme' ? runReadme : run)(
+		const runners = {
+			workflows: run,
+			readme: runReadme,
+			protection: runProtection,
+		};
+		const { bodies, failed } = await runners[report](
 			{
 				auth: options.auth,
 				identities: new Map(),

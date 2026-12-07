@@ -1,5 +1,5 @@
 name: 'fleet: report commands'
-description: 'Run the slash commands (`/fix`, `/dry-run fix`, `/merge`, `/dry-run merge`) commented on the workflow drift report issue or the README drift report issue: open or update PRs that make workflow files match the templates, or a README’s heading and badges match the fleet’s, or merge the fleet App’s PRs from that report’s branches once their CI passes'
+description: 'Run the slash commands (`/fix`, `/dry-run fix`, `/merge`, `/dry-run merge`) commented on the workflow drift report issue, the README drift report issue, or the branch protection drift report issue: open or update PRs that make workflow files match the templates, or a README’s heading and badges match the fleet’s, or merge the fleet App’s PRs from that report’s branches once their CI passes; or change a default branch’s protection to match the fleet’s'
 author: ljharb
 inputs:
   app-id:

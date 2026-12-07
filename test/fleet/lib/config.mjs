@@ -403,3 +403,62 @@ test('mergeConfig: `readme`', (t) => {
 
 	t.end();
 });
+
+test('parseConfig: `protection`', (t) => {
+	t.deepEqual(parseConfig('{ "protection": false }', file), { config: { protection: false }, error: null }, '`false` opts out');
+	t.deepEqual(parseConfig('{ "protection": true }', file), { config: { protection: {} }, error: null }, '`true` pins nothing');
+	t.deepEqual(parseConfig('{ "protection": true }', file, { account: true }), { config: { protection: {} }, error: null }, 'in an account’s defaults too');
+
+	const pins = '{ "protection": { "protected": true, "enforce_admins": false, "required_approving_review_count": 2 } }';
+	t.deepEqual(
+		parseConfig(pins, file, { account: true }),
+		{
+			config: {
+				protection: {
+					protected: true,
+					enforce_admins: false, // eslint-disable-line camelcase
+					required_approving_review_count: 2, // eslint-disable-line camelcase
+				},
+			},
+			error: null,
+		},
+		'an account’s defaults can pin settings',
+	);
+	t.deepEqual(
+		parseConfig(pins, file),
+		{ config: {}, error: `${file}: \`protection\` can only pin settings in the account’s defaults (\`ljharb-actions.json\` in its \`.github\` repository), so that all of its repositories are checked against the same ones; a repository’s own file can only set it to \`true\` or \`false\`` },
+		'a repository’s own file can’t',
+	);
+
+	[
+		['"yes"', '`protection` must be a boolean, or, in an account’s defaults, an object of the settings it pins'],
+		['null', '`protection` must be a boolean, or, in an account’s defaults, an object of the settings it pins'],
+		['[]', '`protection` must be a boolean, or, in an account’s defaults, an object of the settings it pins'],
+		['{ "protected": false }', '`protection.protected` can only be `true`: the branch protection drift report never removes protection'],
+		['{ "enforce_admins": 1 }', '`protection.enforce_admins` must be a boolean'],
+		['{ "required_approving_review_count": 7 }', '`protection.required_approving_review_count` must be a whole number from 0 to 6'],
+		['{ "required_approving_review_count": -1 }', '`protection.required_approving_review_count` must be a whole number from 0 to 6'],
+		['{ "required_approving_review_count": 1.5 }', '`protection.required_approving_review_count` must be a whole number from 0 to 6'],
+		['{ "required_approving_review_count": true }', '`protection.required_approving_review_count` must be a whole number from 0 to 6'],
+	].forEach(([value, message]) => {
+		t.deepEqual(parseConfig(`{ "protection": ${value} }`, file, { account: true }), { config: {}, error: `${file}: ${message}` }, `\`${value}\`: is an error, and pins nothing`);
+	});
+
+	const unknown = parseConfig('{ "protection": { "frob": true, "lock_branch": true } }', file, { account: true });
+	t.deepEqual(unknown.config, {}, 'an unknown setting pins nothing, not even the valid ones');
+	t.ok(unknown.error?.includes('`protection` has no setting `frob`; it can pin `protected`, `enforce_admins`,'), 'saying what can be pinned');
+	t.ok(unknown.error?.includes('`required_approving_review_count`, `require_last_push_approval`'), 'every setting');
+
+	t.end();
+});
+
+test('mergeConfig: `protection`', (t) => {
+	const pins = { enforce_admins: true }; // eslint-disable-line camelcase
+	t.notOk('protection' in mergeConfig({}, {}), 'neither set: checked, with nothing pinned');
+	t.equal(mergeConfig({ protection: pins }, {}).protection, pins, 'an account’s pins apply');
+	t.equal(mergeConfig({ protection: pins }, { protection: {} }).protection, pins, 'even when the repository’s own file sets it to `true`');
+	t.equal(mergeConfig({ protection: pins }, { protection: false }).protection, false, 'unless it opts out');
+	t.equal(mergeConfig({ protection: false }, {}).protection, false, 'an account’s opt-out applies');
+	t.notOk('protection' in mergeConfig({ protection: false }, { protection: {} }), 'unless the repository’s own file opts back in');
+	t.end();
+});

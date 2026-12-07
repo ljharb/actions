@@ -23,7 +23,8 @@ import {
 /** @typedef {Map<string, Passing>} Inputs */
 /** @typedef {{ moved: Inputs, ambiguous: Inputs }} Moved */
 
-const workflowsDir = path.join(import.meta.dirname, '..', '..', '.github', 'workflows');
+// this repo's own workflows, including its reusable ones
+export const workflowsDir = path.join(import.meta.dirname, '..', '..', '.github', 'workflows');
 
 /** @type {Map<string, Set<string>>} */
 const declared = new Map();
