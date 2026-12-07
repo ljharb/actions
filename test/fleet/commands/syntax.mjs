@@ -158,23 +158,23 @@ test('parseCommand: on the README drift report', (t) => {
 		type: 'fix', dryRun: true, line: '/dry-run fix ljharb links', filters: anyFilters({ accounts: ['ljharb'], categories: ['links'] }),
 	}, '`/dry-run fix`, with a kind of discrepancy');
 	t.deepEqual(parseCommand('/fix ljharb rebase.yml Node.YAML', 'readme'), {
-		type: 'error', message: '`rebase.yml`, `Node.YAML` are filters only on the other fleet report’s issue, not this one.',
+		type: 'error', message: '`rebase.yml`, `Node.YAML` are filters only on the workflow drift report’s issue, not this one.',
 	}, 'workflow file names are the other report’s filters there, as typed, since this report has no files');
 	t.deepEqual(parseCommand('/fix ljharb rebase.yml', 'readme'), {
-		type: 'error', message: '`rebase.yml` is a filter only on the other fleet report’s issue, not this one.',
+		type: 'error', message: '`rebase.yml` is a filter only on the workflow drift report’s issue, not this one.',
 	}, 'as is one');
 	// a word that's a kind of discrepancy only on the workflow drift report is a valid login, but never means an account on either report
 	t.deepEqual(parseCommand('/fix Missing drifted unexpected', 'readme'), {
-		type: 'error', message: '`Missing`, `drifted`, `unexpected` are filters only on the other fleet report’s issue, not this one.',
+		type: 'error', message: '`Missing`, `drifted`, `unexpected` are filters only on the workflow drift report’s issue, not this one.',
 	}, 'the workflow drift report’s kinds of discrepancy are the other report’s filters there, not accounts');
 	t.deepEqual(parseCommand('/fix ljharb missing', 'readme'), {
-		type: 'error', message: '`missing` is a filter only on the other fleet report’s issue, not this one.',
+		type: 'error', message: '`missing` is a filter only on the workflow drift report’s issue, not this one.',
 	}, 'even alongside a filter of its own');
 	t.deepEqual(parseCommand('/fix Heading links'), {
-		type: 'error', message: '`Heading`, `links` are filters only on the other fleet report’s issue, not this one.',
+		type: 'error', message: '`Heading`, `links` are filters only on the README drift report’s issue, not this one.',
 	}, 'and, on the workflow drift report, the README drift report’s are too');
 	t.deepEqual(parseCommand('/fix ljharb badges', 'workflows'), {
-		type: 'error', message: '`badges` is a filter only on the other fleet report’s issue, not this one.',
+		type: 'error', message: '`badges` is a filter only on the README drift report’s issue, not this one.',
 	}, 'as is one');
 	t.deepEqual(parseCommand('/fix ljharb/qs links/x heading-1'), {
 		type: 'fix', dryRun: false, line: '/fix ljharb/qs links/x heading-1', filters: anyFilters({ repositories: ['ljharb/qs', 'links/x'], accounts: ['heading-1'] }),
@@ -198,13 +198,13 @@ test('parseCommand: `/merge` on the README drift report', (t) => {
 		message: '`/dry-run merge` takes only repository (`owner/name`) and account (`owner`) filters, not `heading`.',
 	}, 'by a dry run too');
 	t.deepEqual(parseCommand('/merge ljharb rebase.yml', 'readme'), {
-		type: 'error', message: '`rebase.yml` is a filter only on the other fleet report’s issue, not this one.',
+		type: 'error', message: '`rebase.yml` is a filter only on the workflow drift report’s issue, not this one.',
 	}, 'a workflow file name is the other report’s filter, not one `/merge` rejects');
 	t.deepEqual(parseCommand('/dry-run merge ljharb missing', 'readme'), {
-		type: 'error', message: '`missing` is a filter only on the other fleet report’s issue, not this one.',
+		type: 'error', message: '`missing` is a filter only on the workflow drift report’s issue, not this one.',
 	}, 'as is the workflow drift report’s kind of discrepancy');
 	t.deepEqual(parseCommand('/merge ljharb heading', 'workflows'), {
-		type: 'error', message: '`heading` is a filter only on the other fleet report’s issue, not this one.',
+		type: 'error', message: '`heading` is a filter only on the README drift report’s issue, not this one.',
 	}, 'and, on the workflow drift report, the README drift report’s');
 	t.end();
 });

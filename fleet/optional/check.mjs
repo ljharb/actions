@@ -1,9 +1,7 @@
-import * as core from '@actions/core';
-
-import { failureMessage, installationToken, octokitFor } from '../lib/app.mjs';
+import { eachRepo } from '../lib/app.mjs';
 import { optionalFailures } from '../lib/ci.mjs';
 
-/** @import { RepoState, appAuth } from '../lib/app.mjs' */
+/** @import { Octokit, RepoState, appAuth } from '../lib/app.mjs' */
 /** @import { OptionalFailure } from '../lib/ci.mjs' */
 /** @typedef {ReturnType<typeof appAuth>} Auth */
 /**
@@ -23,66 +21,31 @@ export const permissions = {
 
 /**
  * `state`'s default branch's tip, and the failures CI on it has that `continue-on-error` hides.
- * An error can quote what it couldn't read, so only its HTTP status is kept (see `failureMessage`).
- * @type {(octokit: ReturnType<typeof octokitFor>, state: RepoState) => Promise<Checked>}
+ * @type {(octokit: Octokit, state: RepoState) => Promise<Checked>}
  */
 async function checkRepo(octokit, state) {
-	const base = { repository: state.repository, private: state.private };
-	try {
-		const { data: ref } = await octokit.rest.git.getRef({
+	const { data: ref } = await octokit.rest.git.getRef({
+		owner: state.owner,
+		repo: state.name,
+		ref: `heads/${state.defaultBranch}`,
+	});
+	const head = ref.object.sha;
+	return {
+		repository: state.repository,
+		private: state.private,
+		head,
+		jobs: await optionalFailures(octokit, {
 			owner: state.owner,
-			repo: state.name,
-			ref: `heads/${state.defaultBranch}`,
-		});
-		const head = ref.object.sha;
-		return {
-			...base,
+			name: state.name,
 			head,
-			jobs: await optionalFailures(octokit, {
-				owner: state.owner,
-				name: state.name,
-				head,
-			}),
-		};
-	} catch (error) {
-		return { ...base, error: failureMessage(error) };
-	}
+		}),
+	};
 }
 
 /**
- * For each of `states`, what CI on its default branch's tip shows (see `Checked`), in their order; a state that couldn't be read at all is only its `stateError`.
- * Each installation's token can only read, and is made once; a fork's source is read with its fork's installation's (see `RepoState`), as any public repository can be.
- * One repository at a time, to stay clear of secondary rate limits, with private ones quiet (see `octokitFor`), and last, so that where one would fall among the public ones, or how long one took, isn't shown.
+ * For each of `states`, what CI on its default branch's tip shows (see `Checked`), in their order, each read with only `permissions` (see `eachRepo`).
  * @type {(auth: Auth, states: RepoState[]) => Promise<Checked[]>}
  */
 export async function checkRepos(auth, states) {
-	/** @type {Map<number, Promise<string>>} */
-	const tokens = new Map();
-	/** @type {(installationId: number) => Promise<string>} */
-	const tokenFor = (installationId) => {
-		const token = tokens.get(installationId) ?? installationToken(auth, installationId, { permissions }).then((t) => {
-			core.setSecret(t);
-			return t;
-		});
-		tokens.set(installationId, token);
-		return token;
-	};
-	const indexed = states.map((state, index) => ({ state, index }));
-	/** @type {Checked[]} */
-	const checked = [];
-	await indexed.filter(({ state }) => !state.private).concat(indexed.filter(({ state }) => state.private)).reduce(
-		async (previous, { state, index }) => {
-			await previous;
-			const base = { repository: state.repository, private: state.private };
-			const result = state.stateError
-				? { ...base, error: state.stateError }
-				: await tokenFor(state.installationId).then(
-					(token) => checkRepo(octokitFor(token, state.private), state),
-					(error) => ({ ...base, error: failureMessage(error) }),
-				);
-			checked[index] = result;
-		},
-		Promise.resolve(),
-	);
-	return checked;
+	return eachRepo(auth, states, permissions, checkRepo);
 }

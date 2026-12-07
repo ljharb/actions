@@ -1,3 +1,4 @@
+import * as core from '@actions/core';
 import { getOctokit } from '@actions/github';
 import { GitHub, defaults } from '@actions/github/lib/utils';
 import { createAppAuth } from '@octokit/auth-app';
@@ -39,6 +40,7 @@ import { accountLogin, awaitingApproval } from './installations.mjs';
  * }} RepoState
  */
 /** @typedef {{ scope: string, message: string }} Failure */
+/** @typedef {{ repository: string, private: boolean, error: string }} Unread */
 /** @typedef {{ name: string, full_name: string, private: boolean, fork?: boolean, owner: { login: string } }} InstalledRepo */
 /** @typedef {ReturnType<typeof parseConfig> & { private?: boolean }} AccountDefaults */
 /** @typedef {{ installationId: number, account: AccountDefaults, external: boolean }} Context */
@@ -189,6 +191,48 @@ export async function installationToken(auth, installationId, options = {}) {
 		...options,
 	});
 	return token;
+}
+
+/**
+ * For each of `states`, what `read` reads of it, with its installation's token, which asks only for `permissions`, and is made once; in their order. A state that couldn't be read at all is only its `stateError`, and a failure to read one is only that repository's error, which keeps only its HTTP status, since it can quote what it couldn't read (see `failureMessage`).
+ * A fork's source is read with its fork's installation's token (see `RepoState`), as any public repository can be.
+ * One repository at a time, to stay clear of secondary rate limits, with private ones quiet (see `octokitFor`), and last, so that where one would fall among the public ones, or how long one took, isn't shown.
+ * @template T
+ * @param {ReturnType<typeof createAppAuth>} auth
+ * @param {RepoState[]} states
+ * @param {Record<string, string>} permissions
+ * @param {(octokit: Octokit, state: RepoState) => Promise<T>} read
+ * @returns {Promise<(T | Unread)[]>}
+ */
+// eslint-disable-next-line max-params
+export async function eachRepo(auth, states, permissions, read) {
+	/** @type {Map<number, Promise<string>>} */
+	const tokens = new Map();
+	/** @type {(installationId: number) => Promise<string>} */
+	function tokenFor(installationId) {
+		const token = tokens.get(installationId) ?? installationToken(auth, installationId, { permissions }).then((t) => {
+			core.setSecret(t);
+			return t;
+		});
+		tokens.set(installationId, token);
+		return token;
+	}
+	const indexed = states.map((state, index) => ({ state, index }));
+	/** @type {(T | Unread)[]} */
+	const results = [];
+	await indexed.filter(({ state }) => !state.private).concat(indexed.filter(({ state }) => state.private)).reduce(
+		async (previous, { state, index }) => {
+			await previous;
+			const base = { repository: state.repository, private: state.private };
+			results[index] = state.stateError
+				? { ...base, error: state.stateError }
+				: await tokenFor(state.installationId)
+					.then((token) => read(octokitFor(token, state.private), state))
+					.catch((error) => ({ ...base, error: failureMessage(error) }));
+		},
+		Promise.resolve(),
+	);
+	return results;
 }
 
 // a public App can be installed by anyone, so only accounts listed here are ever processed

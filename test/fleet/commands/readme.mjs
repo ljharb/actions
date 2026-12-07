@@ -343,8 +343,8 @@ test('fleet/commands: replies on the README drift report with its own legend to 
 		['/fix', '`/fix` needs at least one filter: every repository at once is too broad.'],
 		['/dry-run fix', '`/dry-run fix` needs at least one filter: every repository at once is too broad.'],
 		// a workflow file name, or a workflow kind of discrepancy, is only a filter on the workflow drift report
-		['/fix ljharb rebase.yml', '`rebase.yml` is a filter only on the other fleet report’s issue, not this one.'],
-		['/dry-run fix ljharb missing drifted', '`missing`, `drifted` are filters only on the other fleet report’s issue, not this one.'],
+		['/fix ljharb rebase.yml', '`rebase.yml` is a filter only on the workflow drift report’s issue, not this one.'],
+		['/dry-run fix ljharb missing drifted', '`missing`, `drifted` are filters only on the workflow drift report’s issue, not this one.'],
 		['/merge ljharb links', '`/merge` takes only repository (`owner/name`) and account (`owner`) filters, not `links`.'],
 		['/dry-run merge heading', '`/dry-run merge` takes only repository (`owner/name`) and account (`owner`) filters, not `heading`.'],
 	].forEach(([line, message]) => {
@@ -362,7 +362,7 @@ test('fleet/commands: replies on the README drift report with its own legend to 
 	t.equal(elsewhere.status, 0, 'a README drift report filter on the workflow report’s issue: exits successfully');
 	t.deepEqual(
 		replies(elsewhere.requests),
-		[`\`links\` is a filter only on the other fleet report’s issue, not this one. Nothing was done.\n\n${legend()}`],
+		[`\`links\` is a filter only on the README drift report’s issue, not this one. Nothing was done.\n\n${legend()}`],
 		'a README drift report filter on the workflow report’s issue: is the other report’s, with that issue’s legend',
 	);
 	t.deepEqual(matching(elsewhere.requests, 'GET', /^\/app\/installations/), [], 'a README drift report filter on the workflow report’s issue: without discovering anything');

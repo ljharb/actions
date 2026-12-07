@@ -41,6 +41,16 @@ export const reports = {
 		mergeBranches: Object.freeze([readmeBranch]),
 	},
 };
+
+/** @type {readonly Report[]} */
+export const reportKinds = Object.freeze(['workflows', 'readme']);
+
+// what each report is called, in a reply that says a filter is one of its
+/** @type {Record<Report, string>} */
+const reportNames = {
+	workflows: 'workflow drift report',
+	readme: 'README drift report',
+};
 // GitHub's rules for a login: alphanumerics and single hyphens, neither leading nor trailing, at most 39 characters
 const login = '[a-z\\d](?:[a-z\\d]|-(?=[a-z\\d])){0,38}';
 const accountPattern = new RegExp(`^${login}$`, 'i');
@@ -188,7 +198,15 @@ export function parseCommand(body, grammar = 'workflows') {
 		return { type: 'error', message: `Unknown ${unknown.length === 1 ? 'filter' : 'filters'}: ${unknown.map(quote).join(', ')}.` };
 	}
 	if (elsewhere.length > 0) {
-		return { type: 'error', message: `${elsewhere.map(quote).join(', ')} ${elsewhere.length === 1 ? 'is a filter' : 'are filters'} only on the other fleet report’s issue, not this one.` };
+		// by the report each is a filter of, in the order they're first given: a workflow file name is only ever the workflow drift report's
+		/** @type {Map<Report, string[]>} */
+		const others = new Map();
+		elsewhere.forEach((raw) => {
+			const kind = reportKinds.find((k) => isCategory(k, raw.toLowerCase())) ?? 'workflows';
+			others.set(kind, (others.get(kind) ?? []).concat(raw));
+		});
+		const where = Array.from(others, ([kind, given]) => `${given.map(quote).join(', ')} ${given.length === 1 ? 'is a filter' : 'are filters'} only on the ${reportNames[kind]}’s issue`);
+		return { type: 'error', message: `${where.join(', and ')}, not this one.` };
 	}
 	// a PR is merged whole, so there's nothing for a file or a kind of discrepancy to narrow
 	const unsupported = verb === 'merge' ? [...filters.files, ...filters.categories] : [];

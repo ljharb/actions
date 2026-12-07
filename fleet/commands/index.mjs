@@ -28,11 +28,13 @@ import {
 	replyMarker,
 	unmarked,
 } from './replies.mjs';
+import { inScope, selectKinds } from './select.mjs';
 import {
 	isWorkflowCategory,
 	legend,
 	parseCommand,
 	quote,
+	reportKinds,
 	reports,
 } from './syntax.mjs';
 
@@ -70,9 +72,7 @@ const markers = {
  */
 function markedAs(issue) {
 	const body = typeof issue?.body === 'string' ? issue.body : '';
-	/** @type {Report[]} */
-	const kinds = ['workflows', 'readme'];
-	return kinds.find((kind) => body.includes(markers[kind])) ?? null;
+	return reportKinds.find((kind) => body.includes(markers[kind])) ?? null;
 }
 
 /** @type {(names: string[], category: Category) => { name: string, category: Category }[]} */
@@ -82,26 +82,18 @@ function categorized(names, category) {
 
 /**
  * Which of a repository's discrepancies the filters keep, as the file names to pass to `planFixes` (`undefined` limits nothing, and an empty set means none matched); `null` when the repository isn't kept at all.
- * A repository with no matching discrepancies is only kept when it's named, so that `/fix owner/name` always says what happened to it.
- * A private repository is kept exactly like a public one; what's output about it is limited elsewhere.
+ * As `selectKinds` does, a repository with no matching discrepancies is only kept when it's named.
  * @type {(state: RepoState, result: Result | null, filters: Filters) => Set<string> | undefined | null}
  */
-function select(
-	state,
-	result,
-	{
-		repositories,
-		accounts,
-		files,
-		categories,
-	},
-) {
-	if (
-		(repositories.size > 0 && !repositories.has(state.repository.toLowerCase()))
-		|| (accounts.size > 0 && !accounts.has(state.owner.toLowerCase()))
-	) {
+function select(state, result, filters) {
+	if (!inScope(state, filters)) {
 		return null;
 	}
+	const {
+		repositories,
+		files,
+		categories,
+	} = filters;
 	if (files.size === 0 && categories.size === 0) {
 		return result || repositories.size > 0 ? undefined : null;
 	}
@@ -152,6 +144,7 @@ function privateNote(dryRun) {
 
 /**
  * The reply, as the comments it takes: every row, and every collapsed section below the table (`details`), is in one of them, whole, unless it's too long for any comment on its own.
+ * It starts by quoting the command, and saying `what` it did (eg, that it was a dry run).
  * Each starts with the command’s marker (see `replyMarker`), so that a later reply to the same command can hide it.
  * @type {(options: {
  *   command: Run,
@@ -175,7 +168,7 @@ function replyBodies({
 	const table = { open: '| Repository | Outcome |\n| --- | --- |', close: '' };
 	/** @type {(string | Unit)[]} */
 	const intro = [
-		`${quote(line)} (${dryRun ? what : `from each repository’s ${what}`}; see [the run](${runURL})):`,
+		`${quote(line)} (${what}; see [the run](${runURL})):`,
 		'',
 	];
 	const parts = split(
@@ -248,29 +241,11 @@ async function fixEach(candidates, fix) {
 }
 
 /**
- * Which of a repository's README discrepancies the filters keep (`undefined` limits nothing, and an empty set means none matched); `null` when the repository isn't kept at all. As `select` does, a repository with no matching discrepancies is only kept when it's named.
+ * Which of a repository's README discrepancies the filters keep (see `selectKinds`).
  * @type {(state: RepoState, result: ReadmeResult | null, filters: Filters) => Set<ReadmeCategory> | undefined | null}
  */
-function selectReadme(
-	state,
-	result,
-	{
-		repositories,
-		accounts,
-		categories,
-	},
-) {
-	if (
-		(repositories.size > 0 && !repositories.has(state.repository.toLowerCase()))
-		|| (accounts.size > 0 && !accounts.has(state.owner.toLowerCase()))
-	) {
-		return null;
-	}
-	const wanted = new Set(Array.from(categories).filter(isReadmeCategory));
-	if (wanted.size === 0) {
-		return result || repositories.size > 0 ? undefined : null;
-	}
-	return (result?.drifted ?? []).some((c) => wanted.has(c)) || repositories.size > 0 ? wanted : null;
+function selectReadme(state, result, filters) {
+	return selectKinds(state, result ? result.drifted : null, filters, isReadmeCategory);
 }
 
 /** @type {(context: Context, command: Run) => Promise<{ bodies: string[], failed: number }>} */
@@ -300,7 +275,7 @@ async function runReadme(context, command) {
 			command,
 			what: context.dryRun
 				? 'a dry run, so nothing was changed'
-				: `\`${reports.readme.fixBranch}\` branch`,
+				: `from each repository’s \`${reports.readme.fixBranch}\` branch`,
 			rows,
 			failures: unread,
 			waiting,
@@ -338,7 +313,7 @@ async function run(context, command) {
 			command,
 			what: context.dryRun
 				? 'a dry run, so nothing was changed'
-				: `\`${reports.workflows.fixBranch}\` branch`,
+				: `from each repository’s \`${reports.workflows.fixBranch}\` branch`,
 			rows,
 			failures: unread,
 			waiting,
@@ -525,7 +500,7 @@ async function merge(
 			command,
 			what: dryRun
 				? 'a dry run, so nothing was changed or queued'
-				: `${mergeBranches.map((b) => `\`${b}\``).join(' and ')} PRs by the App’s bot`,
+				: `from each repository’s ${mergeBranches.map((b) => `\`${b}\``).join(' and ')} PRs by the App’s bot`,
 			rows,
 			details,
 			failures: unread,
