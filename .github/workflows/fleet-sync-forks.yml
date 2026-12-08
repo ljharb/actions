@@ -1,0 +1,46 @@
+name: 'fleet: sync forks'
+
+on:
+  schedule:
+    - cron: '27 8 * * *'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'compare each fork with its upstream, and summarize what would be synced, but sync nothing'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+concurrency:
+  group: fleet-sync-forks
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: vars.FLEET_APP_ID != ''
+    runs-on: ubuntu-24.04
+
+    # forks are read and synced by the fleet App, with tokens of its own
+    permissions:
+      contents: read
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2
+        with:
+          disable-sudo: true
+          egress-policy: audit
+          allowed-endpoints: >
+            api.github.com:443
+
+      - uses: ljharb/actions/fleet/sync@main
+        with:
+          app-id: ${{ vars.FLEET_APP_ID }}
+          private-key: ${{ secrets.FLEET_APP_PRIVATE_KEY }}
+          accounts: ${{ vars.FLEET_ACCOUNTS }}
+          dry-run: ${{ inputs.dry-run == true }}

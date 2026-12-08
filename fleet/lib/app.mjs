@@ -39,12 +39,19 @@ import { accountLogin, awaitingApproval } from './installations.mjs';
  *   external: boolean,
  * }} RepoState
  */
+/** @typedef {{ owner: string, name: string, repository: string, private: boolean, archived: boolean, defaultBranch: string | null }} Upstream */
+// a fork's `upstream` is its immediate parent, which "Sync fork" fetches from; `null` when it couldn't be read
+/** @typedef {RepoState & { upstream: Upstream | null }} ForkState */
 /** @typedef {{ scope: string, message: string }} Failure */
 /** @typedef {{ repository: string, private: boolean, error: string }} Unread */
 /** @typedef {{ name: string, full_name: string, private: boolean, fork?: boolean, owner: { login: string } }} InstalledRepo */
 /** @typedef {ReturnType<typeof parseConfig> & { private?: boolean }} AccountDefaults */
 /** @typedef {{ installationId: number, account: AccountDefaults, external: boolean }} Context */
 /** @typedef {{ sourceAccounts?: Set<string>, committer?: string }} Options */
+/**
+ * @template {RepoState} T
+ * @typedef {{ keep: (repo: InstalledRepo) => boolean, read: (octokit: Octokit, context: Context, batch: InstalledRepo[]) => Promise<T[]> }} Reading
+ */
 /** @import { Installation } from './installations.mjs' */
 
 const batchSize = 20;
@@ -70,6 +77,15 @@ fragment state on Repository {
 	workflows: object(expression: "HEAD:.github/workflows") {
 		... on Tree { entries { name type object { ... on Blob { text } } } }
 	}
+}`;
+
+// a fork's immediate parent, which is what GitHub's "Sync fork" fetches from; only ever read for forks (see `discoverForks`), so that no other report's query changes
+const upstreamFragment = `
+fragment upstream on Repository {
+	nameWithOwner
+	isArchived
+	isPrivate
+	defaultBranchRef { name }
 }`;
 
 /** @type {() => void} */
@@ -130,12 +146,12 @@ export function failureDetails(error) {
 }
 
 /**
- * A failure's message for public output (see `failureDetails`).
- * @type {(error: unknown) => string}
+ * A failure's message for public output (see `failureDetails`): what couldn't be done (eg, `synced`) is `read` unless it says otherwise.
+ * @type {(error: unknown, done?: string) => string}
  */
-export function failureMessage(error) {
+export function failureMessage(error, done = 'read') {
 	const details = failureDetails(error);
-	return `could not be read${details.length > 0 ? ` (${details.join(', ')})` : ''}`;
+	return `could not be ${done}${details.length > 0 ? ` (${details.join(', ')})` : ''}`;
 }
 
 /**
@@ -198,10 +214,11 @@ export async function installationToken(auth, installationId, options = {}) {
  * A fork's source is read with its fork's installation's token (see `RepoState`), as any public repository can be.
  * One repository at a time, to stay clear of secondary rate limits, with private ones quiet (see `octokitFor`), and last, so that where one would fall among the public ones, or how long one took, isn't shown.
  * @template T
+ * @template {RepoState} S
  * @param {ReturnType<typeof createAppAuth>} auth
- * @param {RepoState[]} states
+ * @param {S[]} states
  * @param {Record<string, string>} permissions
- * @param {(octokit: Octokit, state: RepoState) => Promise<T>} read
+ * @param {(octokit: Octokit, state: S) => Promise<T>} read
  * @returns {Promise<(T | Unread)[]>}
  */
 // eslint-disable-next-line max-params
@@ -403,11 +420,49 @@ async function withReadmes(octokit, batch, repos) {
 	});
 }
 
+/** @type {(octokit: Octokit, batch: InstalledRepo[], selection: { select: string, fragments: string }) => Promise<(Record<string, any> | null | undefined)[]>} */
+async function readBatch(octokit, batch, { select, fragments }) {
+	const repos = await readEach(batch, (items) => query(octokit, items.map((repo) => ({ repo })), { select: () => select, fragments }));
+	return withReadmes(octokit, batch, repos);
+}
+
 /** @type {(octokit: Octokit, context: Context, batch: InstalledRepo[]) => Promise<RepoState[]>} */
 async function batchStates(octokit, context, batch) {
-	const repos = await readEach(batch, (items) => query(octokit, items.map((repo) => ({ repo })), { select: () => '...state', fragments: fragment }));
-	const read = await withReadmes(octokit, batch, repos);
+	const read = await readBatch(octokit, batch, { select: '...state', fragments: fragment });
 	return batch.map((r, j) => toState(context, r, read[j]));
+}
+
+/** @type {(repo: Record<string, any> | null | undefined) => Upstream | null} */
+function upstreamOf(repo) {
+	/** @type {{ nameWithOwner: string, isArchived?: boolean, isPrivate?: boolean, defaultBranchRef?: { name: string } | null } | null | undefined} */
+	const parent = repo?.isFork ? repo.upstream : null;
+	if (!parent) {
+		return null;
+	}
+	const [owner, name] = parent.nameWithOwner.split('/');
+	return {
+		owner,
+		name,
+		repository: parent.nameWithOwner,
+		private: Boolean(parent.isPrivate),
+		archived: Boolean(parent.isArchived),
+		defaultBranch: parent.defaultBranchRef?.name ?? null,
+	};
+}
+
+/** @type {(octokit: Octokit, context: Context, batch: InstalledRepo[]) => Promise<ForkState[]>} */
+async function batchForks(octokit, context, batch) {
+	const read = await readBatch(octokit, batch, { select: '...state upstream: parent { ...upstream }', fragments: `${fragment}${upstreamFragment}` });
+	return batch.map((r, j) => {
+		const state = toState(context, r, read[j]);
+		const upstream = upstreamOf(read[j]);
+		// GitHub keeps a private repository's forks private; a public fork whose upstream is private anyway is treated as private too, since its output would name that upstream
+		return {
+			...state,
+			private: state.private || Boolean(upstream?.private),
+			upstream,
+		};
+	});
 }
 
 /** @type {(error: unknown) => boolean} */
@@ -447,18 +502,26 @@ async function accountDefaults(octokit, owner) {
 	};
 }
 
-const readPermissions = { contents: 'read', metadata: 'read' };
+// what reading a repository's state needs
+/** @type {Record<string, string>} */
+export const readPermissions = { contents: 'read', metadata: 'read' };
 
 /** @type {(auth: ReturnType<typeof createAppAuth>, installationId: number) => Promise<Octokit>} */
 async function readOctokit(auth, installationId) {
 	return octokitFor(await installationToken(auth, installationId, { permissions: readPermissions }), false);
 }
 
-/** @type {(auth: ReturnType<typeof createAppAuth>, installation: Installation) => Promise<RepoState[]>} */
-async function installationStates(auth, installation) {
+/**
+ * @template {RepoState} T
+ * @param {ReturnType<typeof createAppAuth>} auth
+ * @param {Installation} installation
+ * @param {Reading<T>} reading
+ * @returns {Promise<T[]>}
+ */
+async function installationStates(auth, installation, { keep, read }) {
 	const octokit = await readOctokit(auth, installation.id);
 	const repos = (await octokit.paginate('GET /installation/repositories', { per_page: 100 })) // eslint-disable-line camelcase
-		.filter((r) => !isIgnored(r.full_name));
+		.filter((r) => !isIgnored(r.full_name) && keep(r));
 	if (repos.length === 0) {
 		return [];
 	}
@@ -467,10 +530,11 @@ async function installationStates(auth, installation) {
 		account: await accountDefaults(octokit, accountLogin(installation)),
 		external: false,
 	};
+	/** @type {T[]} */
 	const states = [];
 	// one batch at a time per installation, to stay well clear of GraphQL rate and resource limits
 	for (let i = 0; i < repos.length; i += batchSize) {
-		states.push(...await batchStates(octokit, context, repos.slice(i, i + batchSize))); // eslint-disable-line no-await-in-loop
+		states.push(...await read(octokit, context, repos.slice(i, i + batchSize))); // eslint-disable-line no-await-in-loop
 	}
 	return states;
 }
@@ -590,19 +654,22 @@ export function isSkippedAccount(failure) {
 	return skips.has(failure);
 }
 
+/** @type {() => boolean} */
+function always() {
+	return true;
+}
+
+// shared by `discover` and `discoverForks`, so that both see the same installations, accounts, and approvals
 /**
- * Every repository the App is installed on in `accounts` (and, per `options`, the sources of their forks), as it is; what couldn't be read; and the logins of the accounts whose installation is waiting on them to approve the permissions reading needs, or `needs` (what the caller then does with them), which aren't failures (see `awaitingApproval`).
- * @type {(auth: ReturnType<typeof createAppAuth>, accounts: Set<string>, options?: Options & { needs?: Record<string, string> }) => Promise<{ states: RepoState[], failures: Failure[], waiting: string[] }>}
+ * @template {RepoState} T
+ * @param {ReturnType<typeof createAppAuth>} auth
+ * @param {Set<string>} accounts
+ * @param {Record<string, string>} needs
+ * @param {Reading<T>} reading
+ * @returns {Promise<{ installations: Installation[], states: T[], failures: Failure[], waiting: Installation[] }>}
  */
-export async function discover(
-	auth,
-	accounts,
-	{
-		sourceAccounts = new Set(),
-		committer = '',
-		needs = {},
-	} = {},
-) {
+// eslint-disable-next-line max-params
+async function readInstallations(auth, accounts, needs, reading) {
 	const app = await appOctokit(auth);
 	const installations = await app.paginate('GET /app/installations', { per_page: 100 }); // eslint-disable-line camelcase
 
@@ -628,15 +695,43 @@ export async function discover(
 		failures.push(failure);
 	});
 
-	const states = await Promise.all(ready.map((installation) => installationStates(auth, installation).catch((error) => {
+	const states = await Promise.all(ready.map((installation) => installationStates(auth, installation, reading).catch((error) => {
 		failures.push({
 			scope: `installation ${installation.id}`,
 			message: failureMessage(error),
 		});
-		return [];
+		/** @type {T[]} */
+		const none = [];
+		return none;
 	})));
 
-	const installed = states.flat();
+	return {
+		installations,
+		states: states.flat(),
+		failures,
+		waiting,
+	};
+}
+
+/**
+ * Every repository the App is installed on in `accounts` (and, per `options`, the sources of their forks), as it is; what couldn't be read; and the logins of the accounts whose installation is waiting on them to approve the permissions reading needs, or `needs` (what the caller then does with them), which aren't failures (see `awaitingApproval`).
+ * @type {(auth: ReturnType<typeof createAppAuth>, accounts: Set<string>, options?: Options & { needs?: Record<string, string> }) => Promise<{ states: RepoState[], failures: Failure[], waiting: string[] }>}
+ */
+export async function discover(
+	auth,
+	accounts,
+	{
+		sourceAccounts = new Set(),
+		committer = '',
+		needs = {},
+	} = {},
+) {
+	const {
+		installations,
+		states: installed,
+		failures,
+		waiting,
+	} = await readInstallations(auth, accounts, needs, { keep: always, read: batchStates });
 	const installedAccounts = new Set(installations.map((i) => accountLogin(i).toLowerCase()));
 	const sources = await sourceStates(auth, installed, {
 		sourceAccounts,
@@ -647,6 +742,23 @@ export async function discover(
 	return {
 		states: [...installed.filter((s) => !s.fork), ...sources.states].sort((a, b) => a.repository.localeCompare(b.repository)),
 		failures: [...failures, ...sources.failures.sort((a, b) => a.scope.localeCompare(b.scope))],
+		waiting: waiting.map(accountLogin),
+	};
+}
+
+// only forks are read here, and never their sources, so what `discover` finds for every other report never changes
+/**
+ * @type {(auth: ReturnType<typeof createAppAuth>, accounts: Set<string>, options?: { needs?: Record<string, string> }) => Promise<{ forks: ForkState[], failures: Failure[], waiting: string[] }>}
+ */
+export async function discoverForks(auth, accounts, { needs = {} } = {}) {
+	const {
+		states,
+		failures,
+		waiting,
+	} = await readInstallations(auth, accounts, needs, { keep: (r) => Boolean(r.fork), read: batchForks });
+	return {
+		forks: states.sort((a, b) => a.repository.localeCompare(b.repository)),
+		failures,
 		waiting: waiting.map(accountLogin),
 	};
 }

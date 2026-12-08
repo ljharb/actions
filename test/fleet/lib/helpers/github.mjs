@@ -27,6 +27,7 @@ Object.assign(requestDefaults, { retries: 0 });
  *   isPrivate?: boolean,
  *   isFork?: boolean,
  *   parent?: ParentData | null,
+ *   upstream?: { nameWithOwner: string, isArchived?: boolean, isPrivate?: boolean, defaultBranchRef?: { name: string } | null } | null,
  *   defaultBranchRef?: { name: string } | null,
  *   config?: { text?: string } | null,
  *   packageJson?: { text?: string } | null,
@@ -90,7 +91,17 @@ Object.assign(requestDefaults, { retries: 0 });
  *   minimizeFails?: string[],
  *   protection?: Record<string, unknown>,
  *   protectionWriteError?: ErrorReply,
+ *   branches?: Record<string, string[] | ErrorReply>,
+ *   renamedBranches?: Record<string, Record<string, string>>,
+ *   compare?: Record<string, { ahead_by: number, behind_by: number } | ErrorReply>,
+ *   mergeUpstream?: Record<string, string | ErrorReply>,
  * }} Scenario
+ */
+/*
+ * `branches`, keyed by `owner/name`, are the branches reading one there finds (unspecified, every one), or an error;
+ * `renamedBranches`, keyed by `owner/name`, maps a branch renamed there to its new name, which reading the old one replies with, as following GitHub's redirect does;
+ * `compare`, keyed by the `owner/name` compared in, is how far ahead and behind its head is (unspecified, neither), or an error;
+ * `mergeUpstream`, keyed by the fork's `owner/name`, is the `merge_type` syncing it replies with (unspecified, `fast-forward`), or an error.
  */
 /*
  * `protection`, keyed by `owner/name`, is what reading a branch's protection there replies (unspecified, or `null`, a 404 saying it isn't protected): its protection, or an error; an array is what each read replies, in turn, its last one from then on.
@@ -269,9 +280,12 @@ export function mockGitHub(scenario, record) {
 		scope.patch(/^\/gists\/[^/]+$/),
 		scope.get(/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+\/protection$/),
 		scope.put(/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+\/protection$/),
+		scope.get(/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+$/),
+		scope.get(/^\/repos\/[^/]+\/[^/]+\/compare\/[^/?]+(?:\?.*)?$/),
+		scope.post(/^\/repos\/[^/]+\/[^/]+\/merge-upstream$/),
 	];
 
-	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist, readProtection, writeProtection] = interceptors;
+	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist, readProtection, writeProtection, readBranch, compare, mergeUpstream] = interceptors;
 
 	installations.reply(handle(() => {
 		const reply = scenario.installations ?? [];
@@ -413,6 +427,35 @@ export function mockGitHub(scenario, record) {
 	writeProtection.reply(handle(({ body }) => {
 		const error = scenario.protectionWriteError;
 		return error ? [error.status, error.body ?? { message: 'error' }] : [200, body];
+	}));
+
+	readBranch.reply(handle(({ path }) => {
+		const parts = path.split('/');
+		const repository = parts.slice(2, 4).join('/');
+		const reply = scenario.branches?.[repository];
+		const branch = decodeURIComponent(parts[5]);
+		if (isErrorReply(reply)) {
+			return [reply.status, reply.body ?? { message: 'error' }];
+		}
+		const renamed = scenario.renamedBranches?.[repository]?.[branch];
+		if (renamed) {
+			return [200, { name: renamed }];
+		}
+		return !reply || reply.includes(branch) ? [200, { name: branch }] : [404, { message: 'Branch not found' }];
+	}));
+	compare.reply(handle(({ path }) => {
+		const reply = scenario.compare?.[path.split('/').slice(2, 4).join('/')] ?? { ahead_by: 0, behind_by: 0 }; // eslint-disable-line camelcase
+		if (isErrorReply(reply)) {
+			return [reply.status, reply.body ?? { message: 'error' }];
+		}
+		return [200, { ...reply, commits: [] }];
+	}));
+	mergeUpstream.reply(handle(({ path, body }) => {
+		const reply = scenario.mergeUpstream?.[path.split('/').slice(2, 4).join('/')] ?? 'fast-forward';
+		if (isErrorReply(reply)) {
+			return [reply.status, reply.body ?? { message: 'error' }];
+		}
+		return [200, { message: 'synced', merge_type: reply, base_branch: `upstream:${body?.branch}` }]; // eslint-disable-line camelcase
 	}));
 
 	return () => {

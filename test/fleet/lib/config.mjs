@@ -462,3 +462,36 @@ test('mergeConfig: `protection`', (t) => {
 	t.notOk('protection' in mergeConfig({ protection: false }, { protection: {} }), 'unless the repository’s own file opts back in');
 	t.end();
 });
+
+test('parseConfig: `sync`', (t) => {
+	[true, false].forEach((sync) => {
+		t.deepEqual(parseConfig(JSON.stringify({ sync }), file), { config: { sync }, error: null }, `\`${sync}\`: sets only \`sync\``);
+		t.deepEqual(parseConfig(JSON.stringify({ sync }), file, { account: true }), { config: { sync }, error: null }, `an account’s \`${sync}\`: sets it too, since it can be a default`);
+	});
+	t.notOk('sync' in parseConfig('{}', file).config, 'left unset when the file doesn’t set it, so it can be merged');
+
+	[
+		['a string', '"no"'],
+		['null', 'null'],
+		['a number', '0'],
+		['an object', '{}'],
+	].forEach(([label, sync]) => {
+		t.deepEqual(
+			parseConfig(`{ "sync": ${sync}, "readme": false }`, file),
+			{ config: { readme: false }, error: '`some/file.json`: `sync` must be a boolean' },
+			`${label}: an error, leaving \`sync\` unset, while the other keys still apply`,
+		);
+	});
+	t.equal(parseConfig('{ "readme": 1, "sync": 1 }', file).error, '`some/file.json`: `readme` must be a boolean; `sync` must be a boolean', 'reported alongside the other keys’ errors');
+
+	t.end();
+});
+
+test('mergeConfig: `sync`', (t) => {
+	t.notOk('sync' in mergeConfig({}, {}), 'neither set: unset, so synced');
+	t.equal(mergeConfig({ sync: false }, {}).sync, false, 'an account’s opt-out applies');
+	t.equal(mergeConfig({ sync: false }, { sync: true }).sync, true, 'unless the repository’s own file opts back in');
+	t.equal(mergeConfig({}, { sync: false }).sync, false, 'a repository’s own opt-out applies');
+	t.equal(mergeConfig({ sync: true }, { sync: false }).sync, false, 'even when its account opts in');
+	t.end();
+});

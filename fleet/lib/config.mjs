@@ -14,11 +14,12 @@ import { code } from './markdown.mjs';
  *   workflows: false | Record<string, boolean>,
  *   readme: boolean,
  *   protection?: false | Pins,
+ *   sync?: boolean,
  *   keep?: Record<string, string[]>,
  * }} Config
  */
 
-/** @type {{ [K in Exclude<keyof Config, 'readme' | 'protection'>]-?: Exclude<Config[K], false | undefined> }} */
+/** @type {{ [K in Exclude<keyof Config, 'readme' | 'protection' | 'sync'>]-?: Exclude<Config[K], false | undefined> }} */
 const defaults = {
 	workflows: {},
 	keep: {},
@@ -110,6 +111,10 @@ function parseProtection(protection, account) {
 	return errors.length > 0 ? { errors } : { protection: { ...protection }, errors };
 }
 
+// the keys that can only be a boolean
+/** @type {('readme' | 'sync')[]} */
+const booleanKeys = ['readme', 'sync'];
+
 /**
  * Only the keys a file actually sets, so that a repository's own file can be merged over its account's defaults.
  * With `account`, it's an account's defaults, which can't set what only applies to one repository (`keep`), and are the only ones that can pin what `protection` checks.
@@ -151,13 +156,15 @@ export function parseConfig(text, file, { account = false } = {}) {
 		}
 	}
 
-	if ('readme' in raw) {
-		if (typeof raw.readme === 'boolean') {
-			config.readme = raw.readme;
-		} else {
-			errors.push('`readme` must be a boolean');
+	booleanKeys.forEach((key) => {
+		if (key in raw) {
+			if (typeof raw[key] === 'boolean') {
+				config[key] = raw[key];
+			} else {
+				errors.push(`\`${key}\` must be a boolean`);
+			}
 		}
-	}
+	});
 
 	if ('protection' in raw) {
 		const parsed = parseProtection(raw.protection, account);
@@ -210,11 +217,14 @@ function mergeProtection(account, own) {
 /** @type {(account: Partial<Config>, own: Partial<Config>) => Config} */
 export function mergeConfig(account, own) {
 	const protection = mergeProtection(account.protection, own.protection);
+	// as with `readme`, a repository's own setting wins, then its account's, and a fork is synced unless one opts out; unset when neither sets it, so that no other report's config changes
+	const sync = own.sync ?? account.sync;
 	return {
 		workflows: mergeKey(account.workflows, own.workflows, defaults.workflows),
 		// a repository's own setting wins, then its account's; checked unless either opts out
 		readme: own.readme ?? account.readme ?? true,
 		...protection === undefined ? {} : { protection },
+		...sync === undefined ? {} : { sync },
 		// only ever a repository's own
 		keep: Object.assign(Object.create(null), defaults.keep, own.keep),
 	};
