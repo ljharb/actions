@@ -455,6 +455,25 @@ test('maintain: an installation that fails otherwise is read only once', async (
 	t.end();
 });
 
+test('maintain: an installation GitHub refuses for a rate limit is read only once, and only warned about', async (t) => {
+	const server = setup(t);
+	const secondary = await run(t, {
+		server,
+		github: { ...installed([]), installationRepos: { 1: { status: 403, body: { message: 'You have exceeded a secondary rate limit for ljharb/secret. Please wait a few minutes before you try again.' } } } },
+		merge: {},
+	});
+	t.equal(secondary.errors, 0, 'it doesn’t fail');
+	t.equal(secondary.requests.filter((r) => r.path.startsWith('/installation/repositories')).length, 1, 'without listing its repositories again, which only spends more of the limit');
+	t.ok(secondary.stdout.split('\n').includes('::warning::installation 1 could not be read (HTTP 403, rate limited); GitHub’s rate limit doesn’t fail the run, and the next run tries it again'), 'warning that it was a rate limit, and that the next run tries it again');
+	t.notOk(secondary.stdout.includes('secret'), 'never its message');
+
+	const token = await run(t, { server, github: installed([{ name: 'r' }], { tokens: { 1: { status: 429, body: { message: 'Too Many Requests' } } } }), merge: {} });
+	t.equal(token.errors, 0, 'nor does one GitHub refuses a token for, for a rate limit');
+	t.equal(token.requests.filter((r) => r.path === '/app/installations/1/access_tokens').length, 1, 'which is asked for once');
+	t.ok(token.stdout.split('\n').includes('::warning::installation 1 could not be read (HTTP 429, rate limited); GitHub’s rate limit doesn’t fail the run, and the next run tries it again'), 'and warned about');
+	t.end();
+});
+
 test('maintain: a repository whose part of the query GitHub fails with its own error is skipped, and the rest of its installation is still found', async (t) => {
 	const server = setup(t);
 	const github = installed([{ name: 'broken' }, { name: 'r' }]);
@@ -1581,6 +1600,31 @@ test('maintain: a public repository GitHub fails is only warned about, and isn�
 		merge: shown(server, [[1, fixBranch, head]], { refs: { [repository]: { status: 502, body: { message: 'Server Error' } } } }),
 	});
 	t.equal(hidden.errors, 0, 'a private one GitHub fails doesn’t count either');
+	t.notOk(hidden.stdout.includes('ljharb/r'), 'nor is it shown');
+	t.end();
+});
+
+test('maintain: a public repository GitHub refuses for a rate limit is only warned about, and isn’t tried again in the run', async (t) => {
+	const server = setup(t);
+	const head = server.commit(fixBranch, { [aught]: fixedAught }, { who: bot, from: 'main', message });
+	server.commit('main', { 'README.md': 'moved\n' });
+
+	const limited = await run(t, {
+		server,
+		github: installed([{ name: 'r' }]),
+		merge: shown(server, [[1, fixBranch, head]], { refs: { [repository]: { status: 403, body: { message: 'You have exceeded a secondary rate limit' } } } }),
+	});
+	t.equal(limited.errors, 0, 'it doesn’t count');
+	t.ok(limited.stdout.split('\n').some((line) => line.startsWith('::warning::ljharb/r: You have exceeded a secondary rate limit') && line.endsWith('; GitHub’s rate limit doesn’t fail the run, and the next run tries it again')), 'and is warned about, saying the next run tries it again');
+	t.equal(limited.requests.filter((r) => r.path.endsWith('/access_tokens') && r.body.repositories).length, 1, 'once');
+	t.equal(server.tip(`refs/heads/${fixBranch}`), head, 'pushing nothing');
+
+	const hidden = await run(t, {
+		server,
+		github: installed([{ name: 'r', private: true }]),
+		merge: shown(server, [[1, fixBranch, head]], { refs: { [repository]: { status: 429, body: { message: 'Too Many Requests' } } } }),
+	});
+	t.equal(hidden.errors, 0, 'a private one doesn’t count either');
 	t.notOk(hidden.stdout.includes('ljharb/r'), 'nor is it shown');
 	t.end();
 });

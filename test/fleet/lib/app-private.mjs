@@ -65,6 +65,14 @@ test('failureMessage', (t) => {
 	t.end();
 });
 
+test('failureMessage: a rate limit says so, but never what GitHub said', (t) => {
+	t.equal(failureMessage(Object.assign(new Error('You have exceeded a secondary rate limit for acme/secret'), { status: 403 })), 'could not be read (HTTP 403, rate limited)', 'a secondary rate limit');
+	t.equal(failureMessage(Object.assign(new Error('API rate limit exceeded for installation acme'), { status: 403, response: { headers: { 'x-ratelimit-remaining': '0' } } })), 'could not be read (HTTP 403, rate limited)', 'the primary rate limit');
+	t.equal(failureMessage(Object.assign(new Error('Too Many Requests'), { status: 429 }), 'synced'), 'could not be synced (HTTP 429, rate limited)', 'an HTTP 429');
+	t.equal(failureMessage(Object.assign(new Error('Resource not accessible by integration: acme/secret'), { status: 403 })), 'could not be read (HTTP 403)', 'any other 403: only its status');
+	t.end();
+});
+
 test('discover: a private fork’s source is never checked', async (t) => {
 	setup(t, {
 		installations: [{ id: 300, account: { login: 'ljharb' } }],

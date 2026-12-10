@@ -126,7 +126,29 @@ export function octokitFor(token, isPrivate) {
 }
 
 /**
- * What of a failure is safe for public output: an API error's text can quote what it couldn't read (eg, an organization's restrictions, or a private repository's name), so only its HTTP status and GraphQL error types are kept.
+ * Whether a failure is GitHub refusing a request for going over a rate limit (see https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit): an HTTP 429; or an HTTP 403 that says so, with an `x-ratelimit-remaining` of `0` (the primary limit), a `retry-after`, or a message naming a secondary rate limit (as any other 403 is GitHub's answer). Asking again later can work, but unlike a transient failure (see `isTransient`), never right away: that only spends more of the limit, and GitHub may ban an integration that keeps on.
+ * @type {(error: unknown) => boolean}
+ */
+export function isRateLimited(error) {
+	if (!error || typeof error !== 'object' || !('status' in error)) {
+		return false;
+	}
+	if (error.status === 429) {
+		return true;
+	}
+	if (error.status !== 403) {
+		return false;
+	}
+	const response = 'response' in error && error.response && typeof error.response === 'object' ? error.response : {};
+	/** @type {Record<string, unknown>} */
+	const headers = 'headers' in response && response.headers && typeof response.headers === 'object' ? /** @type {Record<string, unknown>} */ (response.headers) : {};
+	return String(headers['x-ratelimit-remaining']) === '0'
+		|| 'retry-after' in headers
+		|| ('message' in error && typeof error.message === 'string' && (/secondary rate limit/i).test(error.message));
+}
+
+/**
+ * What of a failure is safe for public output: an API error's text can quote what it couldn't read (eg, an organization's restrictions, or a private repository's name), so only its HTTP status, whether it was a rate limit (see `isRateLimited`), and GraphQL error types are kept.
  * @type {(error: unknown) => string[]}
  */
 export function failureDetails(error) {
@@ -135,6 +157,9 @@ export function failureDetails(error) {
 	if (error && typeof error === 'object') {
 		if ('status' in error && typeof error.status === 'number') {
 			details.push(`HTTP ${error.status}`);
+		}
+		if (isRateLimited(error)) {
+			details.push('rate limited');
 		}
 		if ('errors' in error && Array.isArray(error.errors)) {
 			new Set(error.errors.map((e) => e?.type).filter((type) => typeof type === 'string' && (/^[A-Z_]+$/).test(type))).forEach((type) => {
@@ -163,10 +188,13 @@ export function isTransient(error) {
 }
 
 /**
- * What to do about a failure to get an installation token: GitHub refusing one (eg, with an HTTP 422, for a permission the installation hasn't approved, or a 404, where the App isn't installed) is fixed as `help` says; but GitHub failing to make one (HTTP 5xx, still, once retried: see `retry`, and `isTransient`) is GitHub's own failure, which says nothing about the App's permissions, so asking again later can work.
+ * What to do about a failure to get an installation token: GitHub refusing one (eg, with an HTTP 422, for a permission the installation hasn't approved, or a 404, where the App isn't installed) is fixed as `help` says; but GitHub failing to make one (HTTP 5xx, still, once retried: see `retry`, and `isTransient`), or refusing one for a rate limit (see `isRateLimited`), says nothing about the App's permissions, so asking again later can work.
  * @type {(error: unknown, help: string) => string}
  */
 export function tokenHelp(error, help) {
+	if (isRateLimited(error)) {
+		return 'GitHub refused to make one for a rate limit, which isn’t about the App’s permissions: try again later';
+	}
 	return isTransient(error)
 		? 'GitHub failed to make one, even when asked again, which isn’t about the App’s permissions: try again later'
 		: help;

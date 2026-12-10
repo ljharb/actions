@@ -4,6 +4,7 @@ import {
 	appOctokit,
 	failureMessage,
 	installationToken,
+	isRateLimited,
 	isTransient,
 	octokitFor,
 } from '../lib/app.mjs';
@@ -103,7 +104,7 @@ async function readInstallation(auth, installationId, reads = 1) {
 }
 
 /**
- * Every repository the App is installed on, in `accounts`, that isn't archived, ignored, or a fork, and has an open PR from one of the App's branches; and how many installations couldn't be read, but for those GitHub failed (see `installationReads`), which are only warned about.
+ * Every repository the App is installed on, in `accounts`, that isn't archived, ignored, or a fork, and has an open PR from one of the App's branches; and how many installations couldn't be read, but for those GitHub failed (see `installationReads`), or refused for a rate limit (see `isRateLimited`), which are only warned about.
  * An installation that's waiting on its account to approve the permissions finding them needs, or `needs` (what's then done with them), is skipped, and isn't a failure; one lacking any the App itself doesn't have is (see `awaitingApproval`).
  * @type {(auth: Auth, accounts: Set<string>, needs: Record<string, string>) => Promise<{ repos: Repo[], failures: number }>}
  */
@@ -129,7 +130,14 @@ export async function reposWithAppPRs(auth, accounts, needs) {
 				failures,
 			};
 		} catch (error) {
-			// GitHub failing it, even when read again, isn't the run's failure, since the next run reads it again
+			// GitHub failing it, even when read again, or refusing it for a rate limit (which it's never read again for), isn't the run's failure, since the next run reads it again
+			if (isRateLimited(error)) {
+				core.warning(`installation ${installation.id} ${failureMessage(error)}; GitHub’s rate limit doesn’t fail the run, and the next run tries it again`);
+				return {
+					repos,
+					failures,
+				};
+			}
 			if (isTransient(error)) {
 				core.warning(`installation ${installation.id} ${failureMessage(error)}, even when read again; GitHub failing doesn’t fail the run, and the next run tries it again`);
 				return {

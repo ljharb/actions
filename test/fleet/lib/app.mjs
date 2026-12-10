@@ -6,8 +6,10 @@ import {
 	appOctokit,
 	discover,
 	installationToken,
+	isRateLimited,
 	isTransient,
 	parseAccounts,
+	tokenHelp,
 } from '../../../fleet/lib/app.mjs';
 import { missingPermissions } from '../../../fleet/lib/installations.mjs';
 import { installedRepo, mockGitHub, privateKey } from './helpers/github.mjs';
@@ -89,6 +91,42 @@ test('isTransient', (t) => {
 	t.equal(isTransient('Server Error'), false, 'a string');
 	t.equal(isTransient(null), false, 'null');
 	t.equal(isTransient(undefined), false, 'undefined');
+
+	t.end();
+});
+
+/** @type {(status: unknown, message: string, headers?: Record<string, unknown>) => Error} */
+function apiError(status, message, headers) {
+	return Object.assign(new Error(message), { status }, headers ? { response: { headers } } : {});
+}
+
+test('isRateLimited', (t) => {
+	t.equal(isRateLimited(apiError(429, 'Too Many Requests')), true, 'an HTTP 429');
+	t.equal(isRateLimited(apiError(403, 'API rate limit exceeded', { 'x-ratelimit-remaining': '0' })), true, 'an HTTP 403 with none of the primary limit remaining');
+	t.equal(isRateLimited(apiError(403, 'x', { 'x-ratelimit-remaining': 0 })), true, 'whether that header is a string or a number');
+	t.equal(isRateLimited(apiError(403, 'x', { 'retry-after': '60' })), true, 'an HTTP 403 with a `retry-after`');
+	t.equal(isRateLimited(apiError(403, 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.')), true, 'an HTTP 403 whose message names a secondary rate limit');
+	t.equal(isRateLimited(apiError(403, 'Resource not accessible by integration', { 'x-ratelimit-remaining': '4999' })), false, 'any other HTTP 403 is GitHub’s answer');
+	t.equal(isRateLimited(apiError(403, 'Forbidden')), false, 'as is one with no response');
+	t.equal(isRateLimited(Object.assign(new Error('Forbidden'), { status: 403, response: null })), false, 'or a response that isn’t an object');
+	t.equal(isRateLimited(Object.assign(new Error('Forbidden'), { status: 403, response: { headers: null } })), false, 'or headers that aren’t');
+	t.equal(isRateLimited({ status: 403 }), false, 'or no message');
+	t.equal(isRateLimited(apiError(404, 'x', { 'x-ratelimit-remaining': '0' })), false, 'only a 403 or 429 is a rate limit');
+	t.equal(isRateLimited(apiError(502, 'secondary rate limit')), false, 'not a 5xx');
+	t.equal(isRateLimited(apiError('429', 'x')), false, 'a status that isn’t a number');
+	t.equal(isRateLimited(new Error('secondary rate limit')), false, 'no status');
+	t.equal(isRateLimited('Too Many Requests'), false, 'a string');
+	t.equal(isRateLimited(null), false, 'null');
+	t.equal(isRateLimited(undefined), false, 'undefined');
+	t.equal(isTransient(apiError(429, 'Too Many Requests')), false, 'and a rate limit isn’t transient: it’s never asked again right away');
+
+	t.end();
+});
+
+test('tokenHelp', (t) => {
+	t.equal(tokenHelp(apiError(422, 'Unprocessable'), 'approve it'), 'approve it', 'GitHub refusing a token is fixed as the help says');
+	t.equal(tokenHelp(apiError(502, 'Bad Gateway'), 'approve it'), 'GitHub failed to make one, even when asked again, which isn’t about the App’s permissions: try again later', 'GitHub failing to make one isn’t');
+	t.equal(tokenHelp(apiError(403, 'x', { 'retry-after': '60' }), 'approve it'), 'GitHub refused to make one for a rate limit, which isn’t about the App’s permissions: try again later', 'nor is a rate limit');
 
 	t.end();
 });
