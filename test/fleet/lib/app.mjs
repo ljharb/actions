@@ -1,3 +1,5 @@
+import { mock } from 'node:test';
+
 import nock from 'nock';
 import test from 'tape';
 
@@ -5,6 +7,7 @@ import {
 	appAuth,
 	appOctokit,
 	discover,
+	eachRepo,
 	installationToken,
 	isRateLimited,
 	isTransient,
@@ -14,6 +17,7 @@ import {
 	tokenHelp,
 } from '../../../fleet/lib/app.mjs';
 import { missingPermissions } from '../../../fleet/lib/installations.mjs';
+import { repoState } from '../drift/helpers/states.mjs';
 import { installedRepo, mockGitHub, privateKey } from './helpers/github.mjs';
 
 /** @import { Test } from 'tape' */
@@ -1694,4 +1698,63 @@ test('discover: a repository with neither a `.github` nor a `package.json` is sk
 	t.deepEqual(plain(find(states, 'nvm-sh/funded').config.workflows), {}, 'a `.github` (eg, with only `FUNDING.yml` in it) is checked');
 	t.deepEqual(plain(find(states, 'nvm-sh/node').config.workflows), {}, 'as is a `package.json` without a `.github`');
 	t.deepEqual(plain(find(states, 'nvm-sh/unread').config.workflows), {}, 'and one whose root couldn’t be read is checked as before');
+});
+
+test('eachRepo: an installation token is replaced once it’s about to expire, and one GitHub refused isn’t asked for again', async (t) => {
+	nock.disableNetConnect();
+	mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-09T07:26:00Z') });
+	t.teardown(() => {
+		mock.timers.reset();
+		nock.cleanAll();
+		nock.enableNetConnect();
+	});
+	const scope = nock('https://api.github.com');
+	let minted = 0;
+	scope.post('/app/installations/7/access_tokens').times(2).reply(201, () => {
+		minted += 1;
+		return {
+			token: `ghs_minted_${minted}`,
+			expires_at: new Date(Date.now() + (60 * 60e3)).toISOString(), // eslint-disable-line camelcase
+			permissions: { metadata: 'read' },
+		};
+	});
+	scope.post('/app/installations/8/access_tokens').reply(422, { message: 'The permissions requested are not granted to this installation.' });
+	scope.get('/repos/ljharb/a').matchHeader('authorization', 'token ghs_minted_1').reply(200, {});
+	scope.get('/repos/ljharb/b').matchHeader('authorization', 'token ghs_minted_1').reply(200, {});
+	scope.get('/repos/ljharb/c').matchHeader('authorization', 'token ghs_minted_2').reply(200, {});
+
+	const states = [
+		repoState({ name: 'a', repository: 'ljharb/a', installationId: 7 }),
+		repoState({
+			owner: 'other',
+			name: 'x',
+			repository: 'other/x',
+			installationId: 8,
+		}),
+		repoState({ name: 'b', repository: 'ljharb/b', installationId: 7 }),
+		repoState({
+			owner: 'other',
+			name: 'y',
+			repository: 'other/y',
+			installationId: 8,
+		}),
+		repoState({ name: 'c', repository: 'ljharb/c', installationId: 7 }),
+	];
+	const { result, stdout } = await captureStdout(() => eachRepo(appAuth('1', privateKey()), states, { metadata: 'read' }, async (octokit, state) => {
+		await octokit.request('GET /repos/{owner}/{repo}', { owner: state.owner, repo: state.name });
+		// each repository takes half an hour, so the third is read an hour after the first token was made
+		mock.timers.tick(30 * 60e3);
+		return { repository: state.repository, read: true };
+	}));
+
+	t.deepEqual(result, [
+		{ repository: 'ljharb/a', read: true },
+		{ repository: 'other/x', private: false, error: 'could not be read (HTTP 422)' },
+		{ repository: 'ljharb/b', read: true },
+		{ repository: 'other/y', private: false, error: 'could not be read (HTTP 422)' },
+		{ repository: 'ljharb/c', read: true },
+	], 'each repository is read with a token that hasn’t expired: the first one until it’s about to, then a new one');
+	t.equal(minted, 2, 'a new token is asked for only once the first is about to expire');
+	t.ok(scope.isDone(), 'and the refused installation’s token is asked for only once');
+	t.deepEqual(stdout.split('\n').filter((line) => line.startsWith('::add-mask::')), ['::add-mask::ghs_minted_1', '::add-mask::ghs_minted_2'], 'each token is masked once');
 });

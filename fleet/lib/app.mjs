@@ -243,7 +243,8 @@ export async function installationToken(auth, installationId, options = {}) {
 }
 
 /**
- * For each of `states`, what `read` reads of it, with its installation's token, which asks only for `permissions`, and is made once; in their order. A state that couldn't be read at all is only its `stateError`, and a failure to read one is only that repository's error, which keeps only its HTTP status, since it can quote what it couldn't read (see `failureMessage`).
+ * For each of `states`, what `read` reads of it, with its installation's token, which asks only for `permissions`; in their order. A state that couldn't be read at all is only its `stateError`, and a failure to read one is only that repository's error, which keeps only its HTTP status, since it can quote what it couldn't read (see `failureMessage`).
+ * An installation token expires an hour after it's made, and a run can take hours, so each repository's is asked of `auth` anew: `createAppAuth` gives the one it already made for 59 minutes, a minute less than it lasts, and only then asks GitHub for another (see `getCache` in `@octokit/auth-app`). An installation whose token couldn't be had isn't asked again, so each of its repositories is only that failure.
  * A fork's source is read with its fork's installation's token (see `RepoState`), as any public repository can be.
  * One repository at a time, to stay clear of secondary rate limits, with private ones quiet (see `octokitFor`), and last, so that where one would fall among the public ones, or how long one took, isn't shown.
  * @template T
@@ -256,15 +257,19 @@ export async function installationToken(auth, installationId, options = {}) {
  */
 // eslint-disable-next-line max-params
 export async function eachRepo(auth, states, permissions, read) {
+	/** @type {Set<string>} */
+	const masked = new Set();
 	/** @type {Map<number, Promise<string>>} */
-	const tokens = new Map();
+	const refused = new Map();
 	/** @type {(installationId: number) => Promise<string>} */
-	function tokenFor(installationId) {
-		const token = tokens.get(installationId) ?? installationToken(auth, installationId, { permissions }).then((t) => {
-			core.setSecret(t);
-			return t;
-		});
-		tokens.set(installationId, token);
+	async function tokenFor(installationId) {
+		const pending = refused.get(installationId) ?? installationToken(auth, installationId, { permissions });
+		pending.catch(() => refused.set(installationId, pending));
+		const token = await pending;
+		if (!masked.has(token)) {
+			masked.add(token);
+			core.setSecret(token);
+		}
 		return token;
 	}
 	const indexed = states.map((state, index) => ({ state, index }));
