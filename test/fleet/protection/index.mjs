@@ -296,6 +296,16 @@ test('fleet/protection: on a repository with several maintainers, enforcing admi
 	});
 	t.ok(full.includes('<tr><td><a href="https://github.com/ljharb/drifted/settings/branches"><code>ljharb/drifted</code></a></td><td></td><td>\n<ul>\n<li><code>enforce_admins</code>: <code>false</code> → <code>true</code></li>'), 'while it still is on a repository with one maintainer');
 	t.ok(full.includes('| `enforce_admins` | `true` | 4 of 7 |'), 'the consensus is told as ever, from every public repository read');
+	/** @type {(repository: string, cell: string) => string} */
+	const maintainerRow = (repository, cell) => `<tr><td><code>${repository}</code></td><td>${cell}</td></tr>`;
+	t.ok(full.includes('<details><summary><b>ljharb</b>: 9 repositories</summary>\n\n<table>\n<tr><th>Repository</th><th>Maintainers</th></tr>'), 'the full report has how many maintainers each public repository checked has');
+	t.ok(full.includes(maintainerRow('ljharb/shared', '2')), 'two, without the bot');
+	t.ok(full.includes(maintainerRow('ljharb/a', '1')), 'one, without the bot');
+	t.ok(full.includes(maintainerRow('ljharb/b', '0')), 'none');
+	t.ok(full.includes(maintainerRow('ljharb/failing', '0')), 'whether or not its protection could be read');
+	t.ok(full.includes(maintainerRow('ljharb/flaky', '<code>could not be read (HTTP 403)</code>')), 'or, when its collaborators couldn’t be read, that, with only the HTTP status');
+	t.ok(full.includes('1 private repository was checked too, so not listed.'), 'with the private one only counted');
+	t.notOk(body.includes('### Maintainers'), 'the issue has none of it');
 	[['the log', stdout], ['the summary', summary], ['the issue', body], ['the gist', full]].forEach(([where, text]) => {
 		t.notOk(text.includes('ljharb/secret') || text.includes('alice') || text.includes('Resource not accessible'), `${where} has no private repository, no collaborator, nor GitHub’s message`);
 	});
@@ -311,5 +321,19 @@ test('fleet/protection: on a repository with several maintainers, what’s pinne
 	t.ok(full.includes('<tr><td><a href="https://github.com/ljharb/shared/settings/branches"><code>ljharb/shared</code></a></td><td></td><td>\n<ul>\n<li><code>enforce_admins</code>: <code>false</code> → <code>true</code> (pinned)</li>'), 'a pinned setting is a discrepancy');
 	t.notOk(full.includes('<code>ljharb/shared</code></a>: '), 'and not a warning');
 	t.ok(full.includes('<code>ljharb/flaky</code></a>: its maintainers could not be read (HTTP 403), so `allow_force_pushes` wasn’t checked, and `/fix` leaves it as it is'), 'nor is it what’s unknown');
+	t.end();
+});
+
+test('fleet/protection: a private repository that can’t have classic protection isn’t counted among those whose maintainers were checked', (t) => {
+	const { requests } = run({
+		...shared,
+		protection: {
+			...shared.protection,
+			'ljharb/secret': { status: 403, body: { message: 'Upgrade to GitHub Pro or make this repository public to enable this feature.' } },
+		},
+	});
+	const full = gistContent(t, requests);
+	t.ok(full.includes('### Maintainers'), 'the public ones are listed');
+	t.notOk(full.includes('private repository was checked too'), 'and no private one is counted');
 	t.end();
 });

@@ -135,3 +135,58 @@ test('report: warnings', (t) => {
 	t.ok(listed.includes('so `/fix` never changes them (see the consensus, above).'), 'in either place');
 	t.end();
 });
+
+test('report: maintainers', (t) => {
+	const agreed = consensus([settings, settings, settings]);
+	/** @type {(repository: string, cell: string) => string} */
+	const rowOf = (repository, cell) => `<tr><td><code>${repository}</code></td><td>${cell}</td></tr>`;
+	const { parts, summary } = report([result], 0, [], {
+		installed: 5,
+		consensus: agreed,
+		pinned: [],
+		maintainerCounts: [
+			{ repository: 'ljharb/none', maintainers: { count: 0 } },
+			{ repository: 'ljharb/one', maintainers: { count: 1 } },
+			{ repository: 'other/two', maintainers: { count: 2 } },
+			{ repository: 'ljharb/many', maintainers: { count: 12 } },
+			{ repository: 'ljharb/unread', maintainers: { error: 'could not be read (HTTP 403)' } },
+		],
+		privateMaintainers: 2,
+	});
+	const full = parts.join('\n');
+	t.ok(full.includes('### Maintainers'), 'in a section of their own');
+	t.ok(full.indexOf('### Maintainers') > full.indexOf('<code>ljharb/repo</code>'), 'after the discrepancies');
+	t.ok(full.includes('only how many, never who'), 'which says it shows only how many');
+	t.ok(full.includes('2 private repositories were checked too, so not listed.'), 'and how many private ones aren’t listed');
+	t.ok(full.includes(rowOf('ljharb/none', '0')), 'a repository with none says so');
+	t.ok(full.includes(rowOf('ljharb/one', '1')), 'one with one says so');
+	t.ok(full.includes(rowOf('other/two', '2')), 'one with two says so');
+	t.ok(full.includes(rowOf('ljharb/many', '12')), 'as does one with many');
+	t.ok(full.includes(rowOf('ljharb/unread', '<code>could not be read (HTTP 403)</code>')), 'one whose collaborators couldn’t be read says why instead');
+	t.ok(full.includes('<details><summary><b>ljharb</b>: 4 repositories</summary>\n\n<table>\n<tr><th>Repository</th><th>Maintainers</th></tr>'), 'in a collapsed table per account');
+	t.ok(full.includes('<details><summary><b>other</b>: 1 repository</summary>'), 'each counting its repositories');
+	[summary({ error: 'the gist could not be written' }, true), summary({ error: 'the gist could not be written' }, false)].forEach((text) => {
+		t.notOk(text.includes('Maintainers') || text.includes('ljharb/none'), 'the summary has none of it');
+	});
+
+	const onlyPrivate = report([], 0, [], {
+		installed: 1,
+		consensus: agreed,
+		pinned: [],
+		maintainerCounts: [],
+		privateMaintainers: 1,
+	}).parts.join('\n');
+	t.ok(onlyPrivate.includes('One whose collaborators couldn’t be read says why instead. 1 private repository was checked too, so not listed.'), 'a private one is only counted');
+	t.notOk(onlyPrivate.includes('<th>Maintainers</th>'), 'with no table, when it’s the only one');
+
+	const publicOnly = report([], 0, [], {
+		installed: 1,
+		consensus: agreed,
+		pinned: [],
+		maintainerCounts: [{ repository: 'ljharb/one', maintainers: { count: 1 } }],
+	}).parts.join('\n');
+	t.ok(publicOnly.includes('One whose collaborators couldn’t be read says why instead.\n'), 'with no private ones, there’s nothing more to say');
+
+	t.notOk(report([], 0, [], { installed: 0, consensus: agreed, pinned: [] }).parts.join('\n').includes('### Maintainers'), 'with none checked, there’s no section');
+	t.end();
+});

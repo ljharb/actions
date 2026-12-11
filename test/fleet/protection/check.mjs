@@ -250,12 +250,12 @@ test('readMaintainers', async (t) => {
 	const octokit = octokitFor('token', false);
 	/** @type {(name: string) => Promise<unknown>} */
 	const read = (name) => readMaintainers(octokit, { owner: 'ljharb', name });
-	t.deepEqual(await read('solo'), { several: false }, 'one person, and a bot, are one maintainer');
-	t.deepEqual(await read('pair'), { several: true }, 'two people who can push, or maintain, are several');
-	t.deepEqual(await read('admins'), { several: true }, 'as are two admins');
-	t.deepEqual(await read('readers'), { several: false }, 'but not those who can only read, nor one with no permissions listed');
-	t.deepEqual(await read('paged'), { several: true }, 'counting those on every page');
-	t.deepEqual(await read('none'), { several: false }, 'a repository with no collaborators listed has none');
+	t.deepEqual(await read('solo'), { count: 1 }, 'one person, and a bot, are one maintainer');
+	t.deepEqual(await read('pair'), { count: 2 }, 'two people who can push, or maintain, are two');
+	t.deepEqual(await read('admins'), { count: 2 }, 'as are two admins');
+	t.deepEqual(await read('readers'), { count: 1 }, 'but not those who can only read, nor one with no permissions listed');
+	t.deepEqual(await read('paged'), { count: 2 }, 'counting those on every page');
+	t.deepEqual(await read('none'), { count: 0 }, 'a repository with no collaborators listed has none');
 	const paths = requests.filter((r) => (/\/collaborators/).test(r.path)).map((r) => r.path);
 	t.ok(paths.every((p) => p.includes('affiliation=all') && p.includes('per_page=100') && !p.includes('permission=')), 'asking for every collaborator, however they have access, a hundred to a page, and telling their permissions itself');
 	t.equal(paths.filter((p) => p.startsWith('/repos/ljharb/paged/')).length, 2, 'reading each page');
@@ -275,19 +275,20 @@ test('readAllMaintainers', async (t) => {
 		repoState({ name: 'failing', repository: 'ljharb/failing' }),
 		repoState({ name: 'broken', repository: 'ljharb/broken', stateError: 'could not be read' }),
 	]);
-	t.deepEqual(read.map((m) => ('error' in m ? m.error : m.several)), [
-		false,
-		true,
+	t.deepEqual(read.map((m) => ('error' in m ? m.error : m.count)), [
+		1,
+		2,
 		'could not be read (HTTP 403)',
 		'could not be read',
-	], 'whether each has several maintainers, in their order, or why that couldn’t be read, without what GitHub said');
+	], 'how many maintainers each has, in their order, or why that couldn’t be read, without what GitHub said');
 	const tokens = requests.filter((r) => (/\/access_tokens$/).test(r.path));
 	t.deepEqual(tokens.map((r) => r.body), [{ permissions: { metadata: 'read' } }], 'with one token per installation, that can only read metadata');
 });
 
 test('heldBy', (t) => {
-	t.deepEqual([...heldBy({ several: false })], [], 'one maintainer holds nothing');
-	t.deepEqual([...heldBy({ several: true })], ['enforce_admins', 'allow_force_pushes'], 'several hold enforcing admins, and force pushes');
+	t.deepEqual([...heldBy({ count: 0 })], [], 'no maintainer holds nothing');
+	t.deepEqual([...heldBy({ count: 1 })], [], 'nor does one');
+	t.deepEqual([...heldBy({ count: 2 })], ['enforce_admins', 'allow_force_pushes'], 'several hold enforcing admins, and force pushes');
 	t.deepEqual([...heldBy({ error: 'could not be read' })], ['enforce_admins', 'allow_force_pushes'], 'as does not knowing');
 	t.end();
 });
@@ -302,8 +303,8 @@ test('checkRepo: a repository with several maintainers', (t) => {
 	/** @type {Read} */
 	const strict = { repository: 'ljharb/repo', private: false, settings: normalize(Object(protection())) };
 	t.deepEqual(checkRepo(strict, repoState(), agreed)?.settings.map((c) => [c.field, c.expected]), [['enforce_admins', false], ['allow_force_pushes', true]], 'with one maintainer, enforcing admins, and blocking force pushes, are drift from such a consensus');
-	t.equal(checkRepo(strict, repoState(), agreed, heldBy({ several: false }))?.settings.length, 2, 'as they are when that’s known');
-	t.equal(checkRepo(strict, repoState(), agreed, heldBy({ several: true })), null, 'with several, neither is');
+	t.equal(checkRepo(strict, repoState(), agreed, heldBy({ count: 1 }))?.settings.length, 2, 'as they are when that’s known');
+	t.equal(checkRepo(strict, repoState(), agreed, heldBy({ count: 2 })), null, 'with several, neither is');
 	t.equal(checkSafely(strict, repoState(), agreed, heldBy({ error: 'could not be read' })), null, 'nor when that isn’t known');
 
 	const pinning = repoState({
@@ -313,7 +314,7 @@ test('checkRepo: a repository with several maintainers', (t) => {
 			protection: { enforce_admins: false }, // eslint-disable-line camelcase
 		},
 	});
-	t.deepEqual(checkRepo(strict, pinning, agreed, heldBy({ several: true }))?.settings, [
+	t.deepEqual(checkRepo(strict, pinning, agreed, heldBy({ count: 2 }))?.settings, [
 		{
 			field: 'enforce_admins',
 			actual: true,
@@ -333,7 +334,7 @@ test('warningsFor', (t) => {
 	});
 	/** @type {(protection: Record<string, boolean>) => ReturnType<typeof repoState>} */
 	const pinning = (pins) => repoState({ config: { workflows: {}, readme: true, protection: pins } });
-	const several = { several: true };
+	const several = { count: 3 };
 	const lax = readOf(false, true);
 
 	t.deepEqual(warningsFor(lax, repoState(), several), [
@@ -341,7 +342,8 @@ test('warningsFor', (t) => {
 		'`allow_force_pushes` is `true`, though it has several maintainers; `/fix` never changes it there',
 	], 'with several maintainers, each that isn’t its safe value');
 	t.deepEqual(warningsFor(readOf(true, false), repoState(), several), [], 'none that are');
-	t.deepEqual(warningsFor(lax, repoState(), { several: false }), [], 'none with one maintainer');
+	t.deepEqual(warningsFor(lax, repoState(), { count: 1 }), [], 'none with one maintainer');
+	t.deepEqual(warningsFor(lax, repoState(), { count: 0 }), [], 'nor with none');
 	t.deepEqual(warningsFor(lax, pinning({ enforce_admins: false }), several), ['`allow_force_pushes` is `true`, though it has several maintainers; `/fix` never changes it there'], 'none for what’s pinned'); // eslint-disable-line camelcase
 	t.deepEqual(warningsFor(lax, pinning({ enforce_admins: true, allow_force_pushes: false }), { error: 'could not be read' }), [], 'nor, with everything pinned, for not knowing'); // eslint-disable-line camelcase
 	t.deepEqual(warningsFor({ repository: 'ljharb/repo', private: false, settings: null }, repoState(), several), [], 'an unprotected branch has none');

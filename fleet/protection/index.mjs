@@ -84,6 +84,9 @@ async function main() {
 		return warnings.length > 0 ? [{ warned: { repository: state.repository, warnings }, private: state.private }] : [];
 	});
 	const warned = allWarned.filter((w) => !w.private).map((w) => w.warned);
+	// how many maintainers each has, for the full report: as with discrepancies, private repositories are only counted, not listed; one that can't have protection isn't checked, so it's neither
+	const allMaintainerCounts = checked.flatMap((state, i) => ('unavailable' in read[i] ? [] : [{ maintainerCount: { repository: state.repository, maintainers: maintainers[i] }, private: state.private }]));
+	const maintainerCounts = allMaintainerCounts.filter((c) => !c.private).map((c) => c.maintainerCount);
 	// an incomplete check is never reported as "no discrepancies", nor are warnings left unreported by closing the issue
 	const found = all.length > 0 || allWarned.length > 0 || failures.length > 0 || waiting.length > 0
 		? report(
@@ -96,6 +99,8 @@ async function main() {
 				pinned: pinnedBy(checked),
 				warned,
 				privateWarned: allWarned.length - warned.length,
+				maintainerCounts,
+				privateMaintainers: allMaintainerCounts.length - maintainerCounts.length,
 			},
 			waiting,
 		)

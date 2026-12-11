@@ -13,8 +13,8 @@ import {
 /** @import { Octokit, RepoState, appAuth } from '../lib/app.mjs' */
 /** @import { Category, Change, Consensus, Field, Goal, Settings } from './settings.mjs' */
 /**
- * Whether a repository has several maintainers (see `readMaintainers`), or, when that couldn't be read, why (see `eachRepo`).
- * @typedef {{ several: boolean } | { error: string }} Maintainers
+ * How many maintainers a repository has (see `readMaintainers`): it has several when that's at least 2; or, when that couldn't be read, why (see `eachRepo`).
+ * @typedef {{ count: number } | { error: string }} Maintainers
  */
 /**
  * What's worth warning about a repository's protection that's never a discrepancy (see `warningsFor`).
@@ -118,7 +118,7 @@ export async function readRepos(auth, states) {
 }
 
 /**
- * Whether `owner/name` has several maintainers: at least 2 accounts that aren't bots with write access or more (Write, Maintain, or Admin), whether directly, through a team, through its organization's base permissions, or as an owner of it (every collaborator GitHub lists with `affiliation: all`).
+ * How many maintainers `owner/name` has: accounts that aren't bots with write access or more (Write, Maintain, or Admin), whether directly, through a team, through its organization's base permissions, or as an owner of it (every collaborator GitHub lists with `affiliation: all`); it has several when that's at least 2.
  * What each can do is from its own `permissions`, rather than from asking GitHub for only those with `permission: push`, whose docs don't say whether that includes Maintain and Admin.
  * @type {(octokit: Octokit, repo: { owner: string, name: string }) => Promise<Maintainers>}
  */
@@ -129,12 +129,19 @@ export async function readMaintainers(octokit, { owner, name }) {
 		affiliation: 'all',
 		per_page: 100, // eslint-disable-line camelcase
 	});
-	const maintainers = collaborators.filter(({ type, permissions: can }) => type !== 'Bot' && !!(can?.push || can?.maintain || can?.admin));
-	return { several: maintainers.length > 1 };
+	return { count: collaborators.filter(({ type, permissions: can }) => type !== 'Bot' && !!(can?.push || can?.maintain || can?.admin)).length };
 }
 
 /**
- * For each of `states`, whether it has several maintainers (see `Maintainers`), in their order, each read with only the Metadata permission (see `eachRepo`), which listing a repository's collaborators takes: a failure to read one is only that repository's.
+ * Whether a repository with `maintainers` (see `Maintainers`) is known to have several.
+ * @type {(maintainers: Maintainers) => boolean}
+ */
+function hasSeveral(maintainers) {
+	return 'count' in maintainers && maintainers.count > 1;
+}
+
+/**
+ * For each of `states`, how many maintainers it has (see `Maintainers`), in their order, each read with only the Metadata permission (see `eachRepo`), which listing a repository's collaborators takes: a failure to read one is only that repository's.
  * @type {(auth: Auth, states: RepoState[]) => Promise<Maintainers[]>}
  */
 export async function readAllMaintainers(auth, states) {
@@ -146,7 +153,7 @@ export async function readAllMaintainers(auth, states) {
  * @type {(maintainers: Maintainers) => Set<Field>}
  */
 export function heldBy(maintainers) {
-	return new Set('error' in maintainers || maintainers.several ? guarded.map(({ field }) => field) : []);
+	return new Set('error' in maintainers || hasSeveral(maintainers) ? guarded.map(({ field }) => field) : []);
 }
 
 /**
@@ -170,7 +177,7 @@ export function warningsFor(read, state, maintainers) {
 	if ('error' in maintainers) {
 		return [`its maintainers ${maintainers.error}, so ${unpinned.map(({ field }) => code(field)).join(' and ')} ${unpinned.length === 1 ? 'wasn’t' : 'weren’t'} checked, and \`/fix\` leaves ${unpinned.length === 1 ? 'it' : 'them'} as ${unpinned.length === 1 ? 'it is' : 'they are'}`];
 	}
-	if (!maintainers.several) {
+	if (!hasSeveral(maintainers)) {
 		return [];
 	}
 	return unpinned.flatMap(({ field, safe }) => (settings.values[field] === safe ? [] : [`${code(field)} is ${code(String(!safe))}, though it has several maintainers; \`/fix\` never changes it there`]));

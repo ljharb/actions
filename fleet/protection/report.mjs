@@ -19,14 +19,18 @@ import { templateChecks } from './checks.mjs';
 import { marker } from './marker.mjs';
 import { fields, guarded, minimum } from './settings.mjs';
 
-/** @import { Result, Warned } from './check.mjs' */
+/** @import { Maintainers, Result, Warned } from './check.mjs' */
 /** @import { Category, Change, Consensus, Pins, Tally, Value } from './settings.mjs' */
 /** @import { Failure } from '../lib/app.mjs' */
 /** @import { Unit } from '../lib/markdown.mjs' */
 /** @import { Report } from '../lib/report.mjs' */
 /**
- * How many repositories were checked, the fleet's consensus they were checked against, what each account whose defaults pin anything (that applies to its public repositories) pins, and the public repositories with warnings (`warned`; see `warningsFor` in `./check.mjs`), and how many private ones have any (`privateWarned`), none when not given.
- * @typedef {{ installed: number, consensus: Consensus, pinned: { owner: string, pins: Pins }[], warned?: Warned[], privateWarned?: number }} Checked
+ * How many maintainers a repository has, or why that couldn't be read (see `Maintainers` in `./check.mjs`).
+ * @typedef {{ repository: string, maintainers: Maintainers }} MaintainerCount
+ */
+/**
+ * How many repositories were checked, the fleet's consensus they were checked against, what each account whose defaults pin anything (that applies to its public repositories) pins, the public repositories with warnings (`warned`; see `warningsFor` in `./check.mjs`), and how many private ones have any (`privateWarned`), and how many maintainers each public repository checked has (`maintainerCounts`), and how many private ones' were counted too (`privateMaintainers`), none when not given.
+ * @typedef {{ installed: number, consensus: Consensus, pinned: { owner: string, pins: Pins }[], warned?: Warned[], privateWarned?: number, maintainerCounts?: MaintainerCount[], privateMaintainers?: number }} Checked
  */
 /** @typedef {{ owner: string, results: Result[] }} Account */
 
@@ -65,17 +69,17 @@ function row({
 const tableHeader = '<tr><th>Repository</th><th>Unprotected</th><th>Settings</th><th>Missing checks</th><th>Other</th></tr>';
 
 /**
- * One collapsed table per account, with every one of its repositories, as units of the full report (see `accountTable` in `../drift/report.mjs`).
- * @type {(account: Account) => Unit[]}
+ * A collapsed table of `owner`'s repositories, with `header`, and a row each (`rows`), as units of the full report (see `accountTable` in `../drift/report.mjs`).
+ * @type {(owner: string, header: string, rows: string[]) => Unit[]}
  */
-function accountTable({ owner, results }) {
-	const label = `<b>${inline(owner)}</b>: ${results.length} ${results.length === 1 ? 'repository' : 'repositories'}`;
+function collapsedTable(owner, header, rows) {
+	const label = `<b>${inline(owner)}</b>: ${rows.length} ${rows.length === 1 ? 'repository' : 'repositories'}`;
 	const group = {
 		open: [
 			`<details><summary>${label} (continued)</summary>`,
 			'',
 			'<table>',
-			tableHeader,
+			header,
 		].join('\n'),
 		close: '</table>\n\n</details>',
 	};
@@ -85,13 +89,45 @@ function accountTable({ owner, results }) {
 				`<details><summary>${label}</summary>`,
 				'',
 				'<table>',
-				tableHeader,
+				header,
 			].join('\n'),
 			group,
 		},
-		...results.map((result) => ({ text: row(result), group })),
+		...rows.map((text) => ({ text, group })),
 		{ text: group.close, group },
 	];
+}
+
+/**
+ * One collapsed table per account, with every one of its repositories, as units of the full report.
+ * @type {(account: Account) => Unit[]}
+ */
+function accountTable({ owner, results }) {
+	return collapsedTable(owner, tableHeader, results.map(row));
+}
+
+/** @type {(maintainerCount: MaintainerCount) => string} */
+function maintainerRow({ repository, maintainers }) {
+	return `<tr><td><code>${inline(repository)}</code></td><td>${'error' in maintainers ? `<code>${inline(maintainers.error)}</code>` : maintainers.count}</td></tr>`;
+}
+
+/**
+ * How many maintainers each of `counts` has, as the full report shows it, so that it can be checked against who really does: only how many, never who; with a collapsed table per account. `privateCount` private repositories are only counted, as their discrepancies are.
+ * @type {(counts: MaintainerCount[], privateCount: number) => (string | Unit)[]}
+ */
+function maintainerLines(counts, privateCount) {
+	if (counts.length + privateCount === 0) {
+		return [];
+	}
+	/** @type {(string | Unit)[]} */
+	const noUnits = [];
+	return noUnits.concat(
+		'',
+		'### Maintainers',
+		'',
+		`How many maintainers (as defined above, with the consensus) each public repository checked has, from its collaborators, so that it can be checked against who really does: only how many, never who. One whose collaborators couldn’t be read says why instead.${privateCount > 0 ? ` ${privateCount} private ${privateCount === 1 ? 'repository was' : 'repositories were'} checked too, so not listed.` : ''}`,
+		byAccount(counts).flatMap(({ owner, results }) => noUnits.concat('', collapsedTable(owner, '<tr><th>Repository</th><th>Maintainers</th></tr>', results.map(maintainerRow)))),
+	);
 }
 
 const guardedFields = guarded.map(({ field }) => code(field)).join(' and ');
@@ -201,7 +237,12 @@ function accountCounts(accounts) {
 // eslint-disable-next-line max-params
 export function report(results, privateCount, failures, checked, waiting = []) {
 	const total = results.length + privateCount;
-	const { warned = [], privateWarned = 0 } = checked;
+	const {
+		warned = [],
+		privateWarned = 0,
+		maintainerCounts = [],
+		privateMaintainers = 0,
+	} = checked;
 	const warnedTotal = warned.length + privateWarned;
 	/** @type {(updated: string) => string} */
 	const intro = (updated) => [
@@ -227,6 +268,7 @@ export function report(results, privateCount, failures, checked, waiting = []) {
 			checksLines(),
 			warningLines(warned, privateWarned),
 			accounts.flatMap((account) => noUnits.concat('', accountTable(account))),
+			maintainerLines(maintainerCounts, privateMaintainers),
 			'',
 			legend({ report: 'protection' }),
 		),
