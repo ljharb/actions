@@ -337,3 +337,118 @@ test('fleet/protection: a private repository that can’t have classic protectio
 	t.notOk(full.includes('private repository was checked too'), 'and no private one is counted');
 	t.end();
 });
+
+/** @type {(repository: string, cell: string) => string} */
+function countRow(repository, cell) {
+	return `<tr><td><code>${repository}</code></td><td>${cell}</td></tr>`;
+}
+
+const reading = {
+	contents: 'read',
+	metadata: 'read',
+	administration: 'read',
+};
+
+/** @type {Scenario} */
+const organizations = {
+	installations: [
+		{ id: 1, account: { login: 'ljharb', type: 'User' }, permissions: reading },
+		{ id: 2, account: { login: 'es-shims', type: 'Organization' }, permissions: { ...reading, members: 'read' } },
+		{ id: 3, account: { login: 'jsx-eslint', type: 'Organization' }, permissions: { ...reading, members: 'read' } },
+		{ id: 4, account: { login: 'nvm-sh', type: 'Organization' }, permissions: reading },
+	],
+	appPermissions: { ...reading, members: 'read' },
+	installationRepos: {
+		1: ['a', 'b', 'c', 'd', 'solo'].map((n) => installedRepo('ljharb', n)),
+		2: [installedRepo('es-shims', 'shim'), installedRepo('es-shims', 'other')],
+		3: [installedRepo('jsx-eslint', 'plugin')],
+		4: [installedRepo('nvm-sh', 'nvm')],
+	},
+	// a backup owner account isn't a maintainer of its own
+	accounts: { 'es-shims': { text: JSON.stringify({ protection: { notMaintainers: ['EsShimOwner'] } }) } },
+	repos: Object.fromEntries(['ljharb/a', 'ljharb/b', 'ljharb/c', 'ljharb/d', 'ljharb/solo', 'es-shims/shim', 'es-shims/other', 'jsx-eslint/plugin', 'nvm-sh/nvm'].map((r) => [r, repo()])),
+	protection: {
+		'ljharb/a': protection(),
+		'ljharb/b': protection(),
+		'ljharb/c': protection(),
+		'ljharb/d': protection(),
+		'ljharb/solo': protection({ admins: false }),
+		'es-shims/shim': protection({ admins: false }),
+		'es-shims/other': protection(),
+		'jsx-eslint/plugin': protection({ admins: false }),
+		'nvm-sh/nvm': protection({ admins: false }),
+	},
+	collaborators: {
+		'ljharb/solo': [{ login: 'ljharb', type: 'User', permissions: { admin: true } }],
+		'es-shims/shim': [{ login: 'ljharb', type: 'User', permissions: { admin: true } }],
+		'jsx-eslint/plugin': [{ login: 'ljharb', type: 'User', permissions: { admin: true } }],
+		'nvm-sh/nvm': [{ login: 'ljharb', type: 'User', permissions: { admin: true } }],
+	},
+	// each owner whose membership is private, which its repositories' collaborators leave out
+	orgOwners: {
+		'es-shims': [{ login: 'ljharb', type: 'User' }, { login: 'esshimowner', type: 'User' }],
+		'jsx-eslint': [{ login: 'ljharb', type: 'User' }, { login: 'beefancohen', type: 'User' }],
+	},
+	issues: [],
+};
+
+test('fleet/protection: an organization’s owners are its repositories’ maintainers, once it has approved Members (read)', (t) => {
+	const {
+		status,
+		stdout,
+		requests,
+		summary,
+	} = run(organizations, { env: { INPUT_ACCOUNTS: 'ljharb,es-shims,jsx-eslint,nvm-sh' } });
+	t.equal(status, 0, 'exits successfully');
+	t.match(stdout, /^2 of 9 repositories have discrepancies; /m, 'not checking `enforce_admins` on a repository with several maintainers, nor on one whose maintainers are unknown');
+	t.match(stdout, /^::notice::`nvm-sh` hasn’t approved the App’s Members \(read\) permission yet, so its owners can’t be read, and its repositories’ maintainers are unknown until then$/m, 'the log says which organization hasn’t approved it');
+
+	t.deepEqual(
+		requests.filter((r) => (/^\/orgs\//).test(r.path)).map((r) => r.path),
+		['/orgs/es-shims/members?role=admin&per_page=100', '/orgs/jsx-eslint/members?role=admin&per_page=100'],
+		'reading each organization’s owners once, however many repositories it has, and only those that approved it, and never a user’s',
+	);
+	t.ok(requests.some((r) => r.path === '/repos/nvm-sh/nvm/branches/main/protection'), 'an organization that hasn’t approved it isn’t skipped');
+
+	const full = gistContent(t, requests);
+	t.ok(full.includes(countRow('jsx-eslint/plugin', '2')), 'an owner whose membership is private is another maintainer');
+	t.ok(full.includes('<code>jsx-eslint/plugin</code></a>: `enforce_admins` is `false`, though it has several maintainers'), 'so that’s a warning, not a discrepancy');
+	t.ok(full.includes(countRow('es-shims/shim', '1')), 'but not one its account’s defaults say isn’t a maintainer of their own');
+	t.ok(full.includes('<tr><td><a href="https://github.com/es-shims/shim/settings/branches"><code>es-shims/shim</code></a></td><td></td><td>\n<ul>\n<li><code>enforce_admins</code>: <code>false</code> → <code>true</code></li>'), 'so that’s a discrepancy');
+	t.ok(full.includes(countRow('nvm-sh/nvm', '<code>are unknown: its organization’s owners can’t be read until it approves the App’s Members (read) permission</code>')), 'an organization that hasn’t approved it says so instead of how many');
+	t.ok(full.includes('<code>nvm-sh/nvm</code></a>: its maintainers are unknown: its organization’s owners can’t be read until it approves the App’s Members (read) permission, so `enforce_admins` and `allow_force_pushes` weren’t checked, and `/fix` leaves them as they are'), 'with a warning, not a discrepancy');
+	t.notOk(full.includes('<tr><td><a href="https://github.com/nvm-sh/'), 'nor a discrepancy');
+	t.ok(full.includes(countRow('ljharb/solo', '1')), 'a user’s repository has only its collaborators');
+	t.ok(full.includes('<code>ljharb/solo</code></a></td><td></td><td>\n<ul>\n<li><code>enforce_admins</code>: <code>false</code> → <code>true</code></li>'), 'as ever');
+	t.ok(full.includes('⏳ Waiting on the Members (read) permission: `nvm-sh`.'), 'the full report lists the organization waiting to approve it');
+	t.ok(summary.includes('⏳ Waiting on the Members (read) permission: `nvm-sh`.'), 'as does the summary');
+	t.notOk(full.includes('Waiting on permission approval'), 'which isn’t waiting on what the report needs');
+	[['the log', stdout], ['the summary', summary], ['the gist', full]].forEach(([where, text]) => {
+		t.notOk(text.includes('esshimowner') || text.includes('beefancohen'), `${where} names no owner`);
+	});
+	t.end();
+});
+
+test('fleet/protection: without Members (read), an organization’s repositories’ maintainers are unknown', (t) => {
+	const { status, stdout, requests } = run({ ...organizations, appPermissions: reading }, { env: { INPUT_ACCOUNTS: 'ljharb,es-shims,jsx-eslint,nvm-sh' } });
+	t.equal(status, 0, 'exits successfully');
+	t.match(stdout, /^::notice::the App itself doesn’t have the Members \(read\) permission, so the owners of `nvm-sh` can’t be read, and their repositories’ maintainers are unknown; give it to the App in its settings$/m, 'the log says the App itself lacks it');
+	const full = gistContent(t, requests);
+	t.ok(full.includes('⚠️ The App itself doesn’t have the Members (read) permission, so the owners of `nvm-sh` can’t be read'), 'as does the report');
+	t.ok(full.includes(countRow('nvm-sh/nvm', '<code>are unknown: its organization’s owners can’t be read without the Members (read) permission, which the App itself doesn’t have</code>')), 'saying why its maintainers are unknown');
+	t.end();
+});
+
+test('fleet/protection: an organization waiting to approve Members (read) keeps the report open', (t) => {
+	const { stdout } = run({
+		installations: [{ id: 4, account: { login: 'nvm-sh', type: 'Organization' }, permissions: reading }],
+		appPermissions: { ...reading, members: 'read' },
+		installationRepos: { 4: [installedRepo('nvm-sh', 'nvm')] },
+		repos: { 'nvm-sh/nvm': repo() },
+		// unprotected, with no consensus, so there's no discrepancy, nor any warning
+		protection: { 'nvm-sh/nvm': null },
+		issues: [],
+	}, { env: { INPUT_ACCOUNTS: 'nvm-sh' } });
+	t.match(stdout, /^0 of 1 repositories have discrepancies; .*; created /m, 'rather than closing it, though there’s nothing else to report');
+	t.end();
+});

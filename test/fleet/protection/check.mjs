@@ -285,6 +285,64 @@ test('readAllMaintainers', async (t) => {
 	t.deepEqual(tokens.map((r) => r.body), [{ permissions: { metadata: 'read' } }], 'with one token per installation, that can only read metadata');
 });
 
+test('readMaintainers: its organization’s owners, and who isn’t a maintainer of their own', async (t) => {
+	setup(t, {
+		collaborators: {
+			'es-shims/solo': [collaborator('ljharb', admin), collaborator('renovate[bot]', admin, 'Bot')],
+			'es-shims/shared': [collaborator('LJHarb', admin), collaborator('bob', { push: true })],
+		},
+	});
+	const octokit = octokitFor('token', false);
+	/** @type {(name: string, options: { owners?: string[], excluded?: string[] }) => Promise<unknown>} */
+	const read = (name, options) => readMaintainers(octokit, { owner: 'es-shims', name }, options);
+	t.deepEqual(await read('solo', {}), { count: 1 }, 'without owners, only its collaborators');
+	t.deepEqual(await read('solo', { owners: ['esshimowner'] }), { count: 2 }, 'an owner its collaborators leave out (as one whose membership is private) is another maintainer');
+	t.deepEqual(await read('solo', { owners: ['ljharb', 'LJHARB'] }), { count: 1 }, 'but one who’s also a collaborator isn’t counted twice, whatever its case');
+	t.deepEqual(await read('shared', { owners: ['ljharb', 'esshimowner'] }), { count: 3 }, 'each counted once');
+	t.deepEqual(await read('solo', { owners: ['esshimowner'], excluded: ['EsShimOwner'] }), { count: 1 }, 'one its account’s defaults say isn’t a maintainer of their own isn’t counted, whatever its case');
+	t.deepEqual(await read('shared', { excluded: ['bob'] }), { count: 1 }, 'whether an owner or a collaborator');
+	t.deepEqual(await read('solo', { excluded: ['nobody'] }), { count: 1 }, 'and excluding one who isn’t there changes nothing');
+});
+
+test('readAllMaintainers: organizations’ owners', async (t) => {
+	const requests = setup(t, {
+		collaborators: {
+			'es-shims/a': [collaborator('ljharb', admin)],
+			'es-shims/b': [collaborator('ljharb', admin)],
+			'nvm-sh/nvm': [collaborator('ljharb', admin)],
+			'ljharb/c': [collaborator('ljharb', admin)],
+		},
+	});
+	const notMaintainers = ['esshimowner'];
+	const read = await readAllMaintainers(
+		appAuth('1', privateKey()),
+		[
+			repoState({ owner: 'es-shims', name: 'a', repository: 'es-shims/a', installationId: 1 }),
+			repoState({
+				owner: 'es-shims',
+				name: 'b',
+				repository: 'es-shims/b',
+				installationId: 1,
+				config: {
+					workflows: {},
+					readme: true,
+					notMaintainers,
+				},
+			}),
+			repoState({ owner: 'nvm-sh', name: 'nvm', repository: 'nvm-sh/nvm', installationId: 2 }),
+			repoState({ name: 'c', repository: 'ljharb/c', installationId: 3 }),
+		],
+		new Map([[1, { logins: ['esshimowner'] }], [2, { error: 'are unknown: why' }]]),
+	);
+	t.deepEqual(read, [
+		{ count: 2 },
+		{ count: 1 },
+		{ error: 'are unknown: why' },
+		{ count: 1 },
+	], 'its organization’s owners count, unless its account’s defaults exclude them; when they couldn’t be read, its maintainers are unknown, with why; a user’s repository has only its collaborators');
+	t.notOk(requests.some((r) => r.path.startsWith('/repos/nvm-sh/nvm/collaborators')), 'whose collaborators aren’t read then');
+});
+
 test('heldBy', (t) => {
 	t.deepEqual([...heldBy({ count: 0 })], [], 'no maintainer holds nothing');
 	t.deepEqual([...heldBy({ count: 1 })], [], 'nor does one');

@@ -136,6 +136,46 @@ test('report: warnings', (t) => {
 	t.end();
 });
 
+test('report: organizations whose owners can’t be read without Members (read)', (t) => {
+	const agreed = consensus([settings, settings, settings]);
+	const written = { html_url: 'https://gist.github.com/x', files: [], pages: 1 }; // eslint-disable-line camelcase
+	/** @type {(waiting: string[], unavailable: string[]) => ReturnType<typeof report>} */
+	const reportWith = (waiting, unavailable) => report([], 0, [], {
+		installed: 1,
+		consensus: agreed,
+		pinned: [],
+		members: { waiting, unavailable },
+	});
+
+	const waiting = reportWith(['es-shims', 'nvm-sh'], []);
+	const waitingText = '⏳ Waiting on the Members (read) permission: `es-shims`, `nvm-sh`. Until each of these organizations approves it (in its settings, under “Applications”, or from GitHub’s email about it), its owners can’t be read, so its repositories’ maintainers are unknown: `enforce_admins` and `allow_force_pushes` aren’t checked there, and `/fix` leaves them as they are on a branch that’s protected.';
+	t.ok(waiting.parts.join('\n').includes(waitingText), 'the full report lists the organizations waiting to approve it');
+	t.ok(waiting.summary(written, true).includes(waitingText), 'as does the summary, when it fits');
+	t.notOk(waiting.parts.join('\n').includes('The App itself'), 'and not that the App lacks it');
+
+	const unavailable = reportWith([], ['es-shims']);
+	const unavailableText = '⚠️ The App itself doesn’t have the Members (read) permission, so the owners of `es-shims` can’t be read, and its repositories’ maintainers are unknown: `enforce_admins` and `allow_force_pushes` aren’t checked there, and `/fix` leaves them as they are on a branch that’s protected. Give it to the App in its settings; each organization then has to approve it.';
+	t.ok(unavailable.parts.join('\n').includes(unavailableText), 'or, when the App itself lacks it, says so');
+	t.notOk(unavailable.parts.join('\n').includes('Waiting on the Members'), 'and not that any is waiting');
+	t.ok(reportWith([], ['es-shims', 'nvm-sh']).parts.join('\n').includes('so the owners of `es-shims`, `nvm-sh` can’t be read, and their repositories’ maintainers are unknown: '), 'of several organizations, their repositories’');
+
+	const many = reportWith(Array.from({ length: 3000 }, (_, i) => `organization-${String(i).padStart(26, '0')}`), ['one']);
+	const counted = many.summary(written, true);
+	t.ok(counted.includes('⏳ 3001 organizations’ owners can’t be read without the Members (read) permission, so their repositories’ maintainers are unknown: `enforce_admins` and `allow_force_pushes` aren’t checked there, and `/fix` leaves them as they are on a branch that’s protected; [the full report](https://gist.github.com/x) lists them.'), 'when too many to list in the summary, they’re only counted');
+	t.notOk(counted.includes('organization-'), 'not listed');
+	const failures = Array.from({ length: 3000 }, (_, i) => ({ scope: `installation ${i}`, message: 'x'.repeat(40) }));
+	const one = report([], 0, failures, {
+		installed: 1,
+		consensus: agreed,
+		pinned: [],
+		members: { waiting: ['es-shims'], unavailable: [] },
+	}).summary(written, true);
+	t.ok(one.includes('⏳ 1 organization’s owners can’t be read without the Members (read) permission'), 'as one is, when the failures are too many to list');
+
+	t.notOk(report([], 0, [], { installed: 1, consensus: agreed, pinned: [] }).parts.join('\n').includes('Members (read) permission:'), 'with none, it says nothing');
+	t.end();
+});
+
 test('report: maintainers', (t) => {
 	const agreed = consensus([settings, settings, settings]);
 	/** @type {(repository: string, cell: string) => string} */
@@ -157,6 +197,7 @@ test('report: maintainers', (t) => {
 	t.ok(full.includes('### Maintainers'), 'in a section of their own');
 	t.ok(full.indexOf('### Maintainers') > full.indexOf('<code>ljharb/repo</code>'), 'after the discrepancies');
 	t.ok(full.includes('only how many, never who'), 'which says it shows only how many');
+	t.ok(full.includes('One whose organization’s owners couldn’t be read says so, and why, instead.'), 'and that one whose organization’s owners couldn’t be read says so');
 	t.ok(full.includes('2 private repositories were checked too, so not listed.'), 'and how many private ones aren’t listed');
 	t.ok(full.includes(rowOf('ljharb/none', '0')), 'a repository with none says so');
 	t.ok(full.includes(rowOf('ljharb/one', '1')), 'one with one says so');

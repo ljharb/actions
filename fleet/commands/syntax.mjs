@@ -81,6 +81,14 @@ const workflowPattern = /^[\w.-]+\.ya?ml$/i;
 const or = new Intl.ListFormat('en', { type: 'disjunction' });
 
 /**
+ * Whether `value` is a GitHub login, by GitHub's rules for one.
+ * @type {(value: unknown) => boolean}
+ */
+export function isLogin(value) {
+	return typeof value === 'string' && loginPattern.test(value);
+}
+
+/**
  * Some of the comment's own text, whole, as inert Markdown; a reply too long for one comment is split across several.
  * @type {(text: string) => string}
  */

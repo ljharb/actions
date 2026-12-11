@@ -92,6 +92,7 @@ Object.assign(requestDefaults, { retries: 0 });
  *   protection?: Record<string, unknown>,
  *   protectionWriteError?: ErrorReply,
  *   collaborators?: Record<string, unknown[] | ErrorReply>,
+ *   orgOwners?: Record<string, unknown[] | ErrorReply>,
  *   branches?: Record<string, string[] | ErrorReply>,
  *   renamedBranches?: Record<string, Record<string, string>>,
  *   compare?: Record<string, { ahead_by: number, behind_by: number } | ErrorReply>,
@@ -108,6 +109,7 @@ Object.assign(requestDefaults, { retries: 0 });
  * `protection`, keyed by `owner/name`, is what reading a branch's protection there replies (unspecified, or `null`, a 404 saying it isn't protected): its protection, or an error; an array is what each read replies, in turn, its last one from then on.
  * Writing it replies with what was written, or fails with `protectionWriteError`.
  * `collaborators`, keyed by `owner/name`, are the collaborators listing them there finds (unspecified, none), as many to a page as `per_page` asks, or an error.
+ * `orgOwners`, keyed by organization, are the members listing them there finds (unspecified, none), whatever `role` it asks for, as many to a page as `per_page` asks, or an error.
  */
 /**
  * The token user's gists, listed 100 to a page (as `per_page` asks), most recently updated first, with the names of their `files`;
@@ -240,6 +242,28 @@ function graphqlReply(scenario, variables) {
 	return [200, errors.length > 0 ? { data, errors } : { data }];
 }
 
+/**
+ * A page of `reply` (or its error), as many to a page as `path`'s `per_page` asks, linking to the next, if there is one.
+ * @type {(path: string, reply: unknown[] | ErrorReply) => [number, unknown] | [number, unknown, Record<string, string>]}
+ */
+function paged(path, reply) {
+	if (isErrorReply(reply)) {
+		return [reply.status, reply.body ?? { message: 'error' }];
+	}
+	const [route, search] = path.split('?');
+	const query = new URLSearchParams(search);
+	const perPage = Number(query.get('per_page') ?? 30);
+	const page = Number(query.get('page') ?? 1);
+	query.set('page', String(page + 1));
+	/** @type {Record<string, string>} */
+	const headers = reply.length > page * perPage ? { link: `<https://api.github.com${route}?${query}>; rel="next"` } : {};
+	return [
+		200,
+		reply.slice((page - 1) * perPage, page * perPage),
+		headers,
+	];
+}
+
 const tokenPrefix = 'ghs_installation_';
 
 /**
@@ -286,9 +310,10 @@ export function mockGitHub(scenario, record) {
 		scope.get(/^\/repos\/[^/]+\/[^/]+\/compare\/[^/?]+(?:\?.*)?$/),
 		scope.post(/^\/repos\/[^/]+\/[^/]+\/merge-upstream$/),
 		scope.get(/^\/repos\/[^/]+\/[^/]+\/collaborators(?:\?.*)?$/),
+		scope.get(/^\/orgs\/[^/]+\/members(?:\?.*)?$/),
 	];
 
-	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist, readProtection, writeProtection, readBranch, compare, mergeUpstream, listCollaborators] = interceptors;
+	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist, readProtection, writeProtection, readBranch, compare, mergeUpstream, listCollaborators, listMembers] = interceptors;
 
 	installations.reply(handle(() => {
 		const reply = scenario.installations ?? [];
@@ -432,25 +457,8 @@ export function mockGitHub(scenario, record) {
 		return error ? [error.status, error.body ?? { message: 'error' }] : [200, body];
 	}));
 
-	listCollaborators.reply(handle(({ path }) => {
-		const [route, search] = path.split('?');
-		const repository = route.split('/').slice(2, 4).join('/');
-		const reply = scenario.collaborators?.[repository] ?? [];
-		if (isErrorReply(reply)) {
-			return [reply.status, reply.body ?? { message: 'error' }];
-		}
-		const query = new URLSearchParams(search);
-		const perPage = Number(query.get('per_page') ?? 30);
-		const page = Number(query.get('page') ?? 1);
-		query.set('page', String(page + 1));
-		/** @type {Record<string, string>} */
-		const headers = reply.length > page * perPage ? { link: `<https://api.github.com${route}?${query}>; rel="next"` } : {};
-		return [
-			200,
-			reply.slice((page - 1) * perPage, page * perPage),
-			headers,
-		];
-	}));
+	listCollaborators.reply(handle(({ path }) => paged(path, scenario.collaborators?.[path.split('?')[0].split('/').slice(2, 4).join('/')] ?? [])));
+	listMembers.reply(handle(({ path }) => paged(path, scenario.orgOwners?.[path.split('?')[0].split('/')[2]] ?? [])));
 
 	readBranch.reply(handle(({ path }) => {
 		const parts = path.split('/');

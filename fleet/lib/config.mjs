@@ -1,3 +1,4 @@
+import { isLogin } from '../commands/syntax.mjs';
 import { loadTemplate, templateFor } from '../drift/template.mjs';
 import { calledWorkflows, declaredInputs } from '../drift/inputs.mjs';
 import {
@@ -9,17 +10,19 @@ import {
 import { code } from './markdown.mjs';
 
 /** @import { Pins } from '../protection/settings.mjs' */
+// `notMaintainers` are the logins its account's defaults say aren't maintainers of their own (see `protection.notMaintainers`), which only ever come from there
 /**
  * @typedef {{
  *   workflows: false | Record<string, boolean>,
  *   readme: boolean,
  *   protection?: false | Pins,
+ *   notMaintainers?: string[],
  *   sync?: boolean,
  *   keep?: Record<string, string[]>,
  * }} Config
  */
 
-/** @type {{ [K in Exclude<keyof Config, 'readme' | 'protection' | 'sync'>]-?: Exclude<Config[K], false | undefined> }} */
+/** @type {{ [K in Exclude<keyof Config, 'readme' | 'protection' | 'notMaintainers' | 'sync'>]-?: Exclude<Config[K], false | undefined> }} */
 const defaults = {
 	workflows: {},
 	keep: {},
@@ -91,7 +94,12 @@ function pinError(key, value) {
 	return typeof value === 'boolean' ? null : `\`protection.${key}\` must be a boolean`;
 }
 
-/** @type {(protection: unknown, account: boolean) => { protection?: false | Pins, errors: string[] }} */
+/** @type {(value: unknown) => value is string[]} */
+function isLogins(value) {
+	return Array.isArray(value) && value.every(isLogin);
+}
+
+/** @type {(protection: unknown, account: boolean) => { protection?: false | Pins, notMaintainers?: string[], errors: string[] }} */
 function parseProtection(protection, account) {
 	if (typeof protection === 'boolean') {
 		// `true` pins nothing
@@ -101,14 +109,30 @@ function parseProtection(protection, account) {
 		return { errors: ['`protection` must be a boolean, or, in an account’s defaults, an object of the settings it pins'] };
 	}
 	if (!account) {
-		return { errors: ['`protection` can only pin settings in the account’s defaults (`ljharb-actions.json` in its `.github` repository), so that all of its repositories are checked against the same ones; a repository’s own file can only set it to `true` or `false`'] };
+		return {
+			errors: [
+				'notMaintainers' in protection
+					? '`protection` can only pin settings, or list `notMaintainers`, in the account’s defaults (`ljharb-actions.json` in its `.github` repository), so that all of its repositories are checked the same way; a repository’s own file can only set it to `true` or `false`'
+					: '`protection` can only pin settings in the account’s defaults (`ljharb-actions.json` in its `.github` repository), so that all of its repositories are checked against the same ones; a repository’s own file can only set it to `true` or `false`',
+			],
+		};
 	}
-	const errors = Object.entries(protection).flatMap(([key, value]) => {
+	// who isn't a maintainer of their own isn't a setting, so it's kept apart from the pins
+	const notMaintainers = 'notMaintainers' in protection ? protection.notMaintainers : void undefined;
+	const pins = Object.fromEntries(Object.entries(protection).filter(([key]) => key !== 'notMaintainers'));
+	const errors = Object.entries(pins).flatMap(([key, value]) => {
 		const error = pinError(key, value);
 		return error ? [error] : [];
-	});
-	// an invalid pin leaves nothing pinned, rather than some of it
-	return errors.length > 0 ? { errors } : { protection: { ...protection }, errors };
+	}).concat(notMaintainers !== undefined && !isLogins(notMaintainers) ? ['`protection.notMaintainers` must be an array of GitHub logins'] : []);
+	// an invalid pin leaves nothing pinned, rather than some of it, nor anyone excluded
+	if (errors.length > 0) {
+		return { errors };
+	}
+	return isLogins(notMaintainers) ? {
+		protection: pins,
+		notMaintainers: Array.from(notMaintainers),
+		errors,
+	} : { protection: pins, errors };
 }
 
 // the keys that can only be a boolean
@@ -168,7 +192,11 @@ export function parseConfig(text, file, { account = false } = {}) {
 
 	if ('protection' in raw) {
 		const parsed = parseProtection(raw.protection, account);
-		Object.assign(config, parsed.protection === undefined ? {} : { protection: parsed.protection });
+		Object.assign(
+			config,
+			parsed.protection === undefined ? {} : { protection: parsed.protection },
+			parsed.notMaintainers ? { notMaintainers: parsed.notMaintainers } : {},
+		);
 		errors.push(...parsed.errors);
 	}
 
@@ -219,11 +247,14 @@ export function mergeConfig(account, own) {
 	const protection = mergeProtection(account.protection, own.protection);
 	// as with `readme`, a repository's own setting wins, then its account's, and a fork is synced unless one opts out; unset when neither sets it, so that no other report's config changes
 	const sync = own.sync ?? account.sync;
+	// only ever its account's, as pins are; unset when they don't set it, so that no other report's config changes
+	const { notMaintainers } = account;
 	return {
 		workflows: mergeKey(account.workflows, own.workflows, defaults.workflows),
 		// a repository's own setting wins, then its account's; checked unless either opts out
 		readme: own.readme ?? account.readme ?? true,
 		...protection === undefined ? {} : { protection },
+		...notMaintainers ? { notMaintainers } : {},
 		...sync === undefined ? {} : { sync },
 		// only ever a repository's own
 		keep: Object.assign(Object.create(null), defaults.keep, own.keep),

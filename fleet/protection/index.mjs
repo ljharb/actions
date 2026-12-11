@@ -19,6 +19,7 @@ import {
 	warningsFor,
 } from './check.mjs';
 import { marker } from './marker.mjs';
+import { readOrgOwners } from './owners.mjs';
 import { report } from './report.mjs';
 
 /** @import { RepoState } from '../lib/app.mjs' */
@@ -68,7 +69,12 @@ async function main() {
 
 	const checked = states.filter(isCovered);
 	const read = await readRepos(auth, checked);
-	const maintainers = await readAllMaintainers(auth, checked);
+	const {
+		owners,
+		waiting: membersWaiting,
+		unavailable: membersUnavailable,
+	} = await readOrgOwners(auth, checked);
+	const maintainers = await readAllMaintainers(auth, checked, owners);
 	const agreed = fleetConsensus(read);
 	// a private repository whose account's plan doesn't offer classic protection isn't checked, so it isn't counted either
 	const installed = read.filter((r) => !('unavailable' in r)).length;
@@ -88,7 +94,7 @@ async function main() {
 	const allMaintainerCounts = checked.flatMap((state, i) => ('unavailable' in read[i] ? [] : [{ maintainerCount: { repository: state.repository, maintainers: maintainers[i] }, private: state.private }]));
 	const maintainerCounts = allMaintainerCounts.filter((c) => !c.private).map((c) => c.maintainerCount);
 	// an incomplete check is never reported as "no discrepancies", nor are warnings left unreported by closing the issue
-	const found = all.length > 0 || allWarned.length > 0 || failures.length > 0 || waiting.length > 0
+	const found = all.length > 0 || allWarned.length > 0 || failures.length > 0 || waiting.length > 0 || membersWaiting.length + membersUnavailable.length > 0
 		? report(
 			results,
 			privateCount,
@@ -101,6 +107,7 @@ async function main() {
 				privateWarned: allWarned.length - warned.length,
 				maintainerCounts,
 				privateMaintainers: allMaintainerCounts.length - maintainerCounts.length,
+				members: { waiting: membersWaiting, unavailable: membersUnavailable },
 			},
 			waiting,
 		)

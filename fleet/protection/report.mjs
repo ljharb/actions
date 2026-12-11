@@ -20,6 +20,7 @@ import { marker } from './marker.mjs';
 import { fields, guarded, minimum } from './settings.mjs';
 
 /** @import { Maintainers, Result, Warned } from './check.mjs' */
+/** @import { OrgOwners } from './owners.mjs' */
 /** @import { Category, Change, Consensus, Pins, Tally, Value } from './settings.mjs' */
 /** @import { Failure } from '../lib/app.mjs' */
 /** @import { Unit } from '../lib/markdown.mjs' */
@@ -29,9 +30,10 @@ import { fields, guarded, minimum } from './settings.mjs';
  * @typedef {{ repository: string, maintainers: Maintainers }} MaintainerCount
  */
 /**
- * How many repositories were checked, the fleet's consensus they were checked against, what each account whose defaults pin anything (that applies to its public repositories) pins, the public repositories with warnings (`warned`; see `warningsFor` in `./check.mjs`), and how many private ones have any (`privateWarned`), and how many maintainers each public repository checked has (`maintainerCounts`), and how many private ones' were counted too (`privateMaintainers`), none when not given.
- * @typedef {{ installed: number, consensus: Consensus, pinned: { owner: string, pins: Pins }[], warned?: Warned[], privateWarned?: number, maintainerCounts?: MaintainerCount[], privateMaintainers?: number }} Checked
+ * How many repositories were checked, the fleet's consensus they were checked against, what each account whose defaults pin anything (that applies to its public repositories) pins, the public repositories with warnings (`warned`; see `warningsFor` in `./check.mjs`), and how many private ones have any (`privateWarned`), and how many maintainers each public repository checked has (`maintainerCounts`), and how many private ones' were counted too (`privateMaintainers`), and the organizations whose owners can't be read without the Members (read) permission (`members`; see `OrgOwners` in `./owners.mjs`), none when not given.
+ * @typedef {{ installed: number, consensus: Consensus, pinned: { owner: string, pins: Pins }[], warned?: Warned[], privateWarned?: number, maintainerCounts?: MaintainerCount[], privateMaintainers?: number, members?: Members }} Checked
  */
+/** @typedef {Pick<OrgOwners, 'waiting' | 'unavailable'>} Members */
 /** @typedef {{ owner: string, results: Result[] }} Account */
 
 /** @type {(value: Value | undefined) => string} */
@@ -125,7 +127,7 @@ function maintainerLines(counts, privateCount) {
 		'',
 		'### Maintainers',
 		'',
-		`How many maintainers (as defined above, with the consensus) each public repository checked has, from its collaborators, so that it can be checked against who really does: only how many, never who. One whose collaborators couldn’t be read says why instead.${privateCount > 0 ? ` ${privateCount} private ${privateCount === 1 ? 'repository was' : 'repositories were'} checked too, so not listed.` : ''}`,
+		`How many maintainers (as defined above, with the consensus) each public repository checked has, from its collaborators, and its organization’s owners, other than those its account’s defaults list in \`protection.notMaintainers\`, so that it can be checked against who really does: only how many, never who. One whose organization’s owners couldn’t be read says so, and why, instead. One whose collaborators couldn’t be read says why instead.${privateCount > 0 ? ` ${privateCount} private ${privateCount === 1 ? 'repository was' : 'repositories were'} checked too, so not listed.` : ''}`,
 		byAccount(counts).flatMap(({ owner, results }) => noUnits.concat('', collapsedTable(owner, '<tr><th>Repository</th><th>Maintainers</th></tr>', results.map(maintainerRow)))),
 	);
 }
@@ -135,13 +137,38 @@ const safeValues = guarded.map(({ field, safe }) => `${code(field)}: ${code(Stri
 
 // what the full report and the summary say about repositories with several maintainers (see `guarded` in `./settings.mjs`)
 const severalText = [
-	'On a repository with several maintainers (at least 2 accounts that aren’t bots with write access or more, whether directly, through a team or its organization’s base permissions, or as an owner of its organization),',
+	'On a repository with several maintainers (at least 2 accounts that aren’t bots with write access or more, whether directly, through a team or its organization’s base permissions, or as an owner of its organization, other than those its account’s defaults say aren’t maintainers of their own),',
 	`${safeValues} are never a discrepancy, whatever the consensus,`,
 	'and the opposite is only a warning, which no `/fix` filter selects:',
 	`\`/fix\` never changes ${guardedFields} on a branch there that’s protected, and protecting one that isn’t sets ${safeValues},`,
 	'unless its account’s defaults pin them, which are then checked and fixed as any other pinned setting is.',
-	`A repository whose maintainers couldn’t be read is treated the same way, and, when its branch is protected, has a warning saying so, since ${guardedFields} aren’t checked there.`,
+	`A repository whose maintainers couldn’t be read (including one whose organization’s owners can’t be read without the Members (read) permission) is treated the same way, and, when its branch is protected, has a warning saying so, since ${guardedFields} aren’t checked there.`,
 ].join(' ');
+
+/** @type {(whose: string) => string} */
+function unknownText(whose) {
+	return `${whose} repositories’ maintainers are unknown: ${guardedFields} aren’t checked there, and \`/fix\` leaves them as they are on a branch that’s protected`;
+}
+
+/**
+ * What the full report, and, with `listed`, the summary, say about the organizations whose owners can't be read without the Members (read) permission (see `Members`), as `problems` in `../lib/report.mjs` says about the accounts waiting on permission approval; without `listed`, only how many, so that its size doesn't depend on how many there are.
+ * @type {(members: Members, listed: boolean, fullReport: string) => string[]}
+ */
+function membersLines({ waiting, unavailable }, listed, fullReport) {
+	const count = waiting.length + unavailable.length;
+	if (count === 0) {
+		return [];
+	}
+	if (!listed) {
+		return ['', `⏳ ${count} ${count === 1 ? 'organization’s' : 'organizations’'} owners can’t be read without the Members (read) permission, so ${unknownText('their')}; ${fullReport} lists them.`];
+	}
+	/** @type {string[]} */
+	const lines = [];
+	return lines.concat(
+		waiting.length > 0 ? ['', `⏳ Waiting on the Members (read) permission: ${waiting.map(code).join(', ')}. Until each of these organizations approves it (in its settings, under “Applications”, or from GitHub’s email about it), its owners can’t be read, so ${unknownText('its')}.`] : [],
+		unavailable.length > 0 ? ['', `⚠️ The App itself doesn’t have the Members (read) permission, so the owners of ${unavailable.map(code).join(', ')} can’t be read, and ${unknownText(unavailable.length === 1 ? 'its' : 'their')}. Give it to the App in its settings; each organization then has to approve it.`] : [],
+	);
+}
 
 /** @type {(warned: Warned[], privateWarned: number) => string[]} */
 function warningLines(warned, privateWarned) {
@@ -242,6 +269,7 @@ export function report(results, privateCount, failures, checked, waiting = []) {
 		privateWarned = 0,
 		maintainerCounts = [],
 		privateMaintainers = 0,
+		members = { waiting: [], unavailable: [] },
 	} = checked;
 	const warnedTotal = warned.length + privateWarned;
 	/** @type {(updated: string) => string} */
@@ -264,6 +292,7 @@ export function report(results, privateCount, failures, checked, waiting = []) {
 			'',
 			intro('This report is updated in place on every run.'),
 			problems(failures, waiting),
+			membersLines(members, true, ''),
 			settled,
 			checksLines(),
 			warningLines(warned, privateWarned),
@@ -289,6 +318,7 @@ export function report(results, privateCount, failures, checked, waiting = []) {
 				'',
 				reportLink(written, 'every repository, every discrepancy and warning, the fleet’s consensus, and the required status checks', detailed),
 				summaryProblems(failures, waiting, listFailures, fullReport),
+				membersLines(members, listFailures, fullReport),
 				accounts.length > 0
 					? [''].concat(withAccounts
 						? accountCounts(accounts)

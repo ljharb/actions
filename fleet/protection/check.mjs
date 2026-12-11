@@ -12,8 +12,9 @@ import {
 
 /** @import { Octokit, RepoState, appAuth } from '../lib/app.mjs' */
 /** @import { Category, Change, Consensus, Field, Goal, Settings } from './settings.mjs' */
+/** @import { Owners } from './owners.mjs' */
 /**
- * How many maintainers a repository has (see `readMaintainers`): it has several when that's at least 2; or, when that couldn't be read, why (see `eachRepo`).
+ * How many maintainers a repository has (see `readMaintainers`): it has several when that's at least 2; or, when that couldn't be read, why (see `eachRepo`), which is also when its organization's owners couldn't be (see `readAllMaintainers`).
  * @typedef {{ count: number } | { error: string }} Maintainers
  */
 /**
@@ -118,18 +119,24 @@ export async function readRepos(auth, states) {
 }
 
 /**
- * How many maintainers `owner/name` has: accounts that aren't bots with write access or more (Write, Maintain, or Admin), whether directly, through a team, through its organization's base permissions, or as an owner of it (every collaborator GitHub lists with `affiliation: all`); it has several when that's at least 2.
+ * How many maintainers `owner/name` has: accounts that aren't bots with write access or more (Write, Maintain, or Admin), whether directly, through a team, through its organization's base permissions, or as an owner of it (every collaborator GitHub lists with `affiliation: all`), and its organization's `owners` (see `readOrgOwners` in `./owners.mjs`), which that can leave out, each counted once, whatever its case; but none of `excluded` (see `notMaintainers` in `../lib/config.mjs`). It has several when that's at least 2.
  * What each can do is from its own `permissions`, rather than from asking GitHub for only those with `permission: push`, whose docs don't say whether that includes Maintain and Admin.
- * @type {(octokit: Octokit, repo: { owner: string, name: string }) => Promise<Maintainers>}
+ * @type {(octokit: Octokit, repo: { owner: string, name: string }, options?: { owners?: string[], excluded?: string[] }) => Promise<Maintainers>}
  */
-export async function readMaintainers(octokit, { owner, name }) {
+export async function readMaintainers(octokit, { owner, name }, { owners = [], excluded = [] } = {}) {
 	const collaborators = await octokit.paginate(octokit.rest.repos.listCollaborators, {
 		owner,
 		repo: name,
 		affiliation: 'all',
 		per_page: 100, // eslint-disable-line camelcase
 	});
-	return { count: collaborators.filter(({ type, permissions: can }) => type !== 'Bot' && !!(can?.push || can?.maintain || can?.admin)).length };
+	const excluding = new Set(excluded.map((login) => login.toLowerCase()));
+	const logins = new Set(collaborators
+		.filter(({ type, permissions: can }) => type !== 'Bot' && !!(can?.push || can?.maintain || can?.admin))
+		.map(({ login }) => login)
+		.concat(owners)
+		.map((login) => login.toLowerCase()));
+	return { count: Array.from(logins).filter((login) => !excluding.has(login)).length };
 }
 
 /**
@@ -142,10 +149,14 @@ function hasSeveral(maintainers) {
 
 /**
  * For each of `states`, how many maintainers it has (see `Maintainers`), in their order, each read with only the Metadata permission (see `eachRepo`), which listing a repository's collaborators takes: a failure to read one is only that repository's.
- * @type {(auth: Auth, states: RepoState[]) => Promise<Maintainers[]>}
+ * Its organization's owners are its installation's in `owners` (see `readOrgOwners` in `./owners.mjs`), none when it has none there (as a user's repository doesn't); when they couldn't be read, its maintainers can't be either. Who its account's defaults say isn't a maintainer of their own isn't counted.
+ * @type {(auth: Auth, states: RepoState[], owners?: ReadonlyMap<number, Owners>) => Promise<Maintainers[]>}
  */
-export async function readAllMaintainers(auth, states) {
-	return eachRepo(auth, states, { metadata: 'read' }, readMaintainers);
+export async function readAllMaintainers(auth, states, owners = new Map()) {
+	return eachRepo(auth, states, { metadata: 'read' }, async (octokit, state) => {
+		const own = owners.get(state.installationId) ?? { logins: [] };
+		return 'error' in own ? { error: own.error } : readMaintainers(octokit, state, { owners: own.logins, excluded: state.config.notMaintainers });
+	});
 }
 
 /**

@@ -463,6 +463,64 @@ test('mergeConfig: `protection`', (t) => {
 	t.end();
 });
 
+test('parseConfig: `protection.notMaintainers`', (t) => {
+	t.deepEqual(
+		parseConfig('{ "protection": { "notMaintainers": ["EsShimOwner", "backup-account"], "enforce_admins": true } }', file, { account: true }),
+		{
+			config: {
+				protection: { enforce_admins: true }, // eslint-disable-line camelcase
+				notMaintainers: ['EsShimOwner', 'backup-account'],
+			},
+			error: null,
+		},
+		'an account’s defaults can list who isn’t a maintainer of their own, apart from what they pin, as written',
+	);
+	t.deepEqual(
+		parseConfig('{ "protection": { "notMaintainers": [] } }', file, { account: true }),
+		{ config: { protection: {}, notMaintainers: [] }, error: null },
+		'even nobody, which pins nothing',
+	);
+
+	[
+		'"esshimowner"',
+		'null',
+		'{}',
+		'[1]',
+		'["-leading"]',
+		'["two--hyphens"]',
+		'["has space"]',
+		`["${'a'.repeat(40)}"]`,
+	].forEach((value) => {
+		t.deepEqual(
+			parseConfig(`{ "protection": { "notMaintainers": ${value}, "enforce_admins": true } }`, file, { account: true }),
+			{ config: {}, error: `${file}: \`protection.notMaintainers\` must be an array of GitHub logins` },
+			`\`${value}\`: is an error, and neither excludes anyone nor pins anything`,
+		);
+	});
+	t.deepEqual(
+		parseConfig('{ "protection": { "notMaintainers": "x", "frob": true } }', file, { account: true }).error,
+		`${file}: \`protection\` has no setting \`frob\`; it can pin \`protected\`, \`enforce_admins\`, \`required_linear_history\`, \`allow_force_pushes\`, \`allow_deletions\`, \`block_creations\`, \`required_conversation_resolution\`, \`lock_branch\`, \`allow_fork_syncing\`, \`reviews\`, \`strict\`, \`dismiss_stale_reviews\`, \`require_code_owner_reviews\`, \`required_approving_review_count\`, \`require_last_push_approval\`; \`protection.notMaintainers\` must be an array of GitHub logins`,
+		'with every other error too',
+	);
+
+	t.deepEqual(
+		parseConfig('{ "protection": { "notMaintainers": ["esshimowner"] } }', file),
+		{ config: {}, error: `${file}: \`protection\` can only pin settings, or list \`notMaintainers\`, in the account’s defaults (\`ljharb-actions.json\` in its \`.github\` repository), so that all of its repositories are checked the same way; a repository’s own file can only set it to \`true\` or \`false\`` },
+		'a repository’s own file can’t list them',
+	);
+
+	t.end();
+});
+
+test('mergeConfig: `notMaintainers`', (t) => {
+	const notMaintainers = ['esshimowner'];
+	t.notOk('notMaintainers' in mergeConfig({}, {}), 'unset when the account’s defaults don’t set it');
+	t.notOk('notMaintainers' in mergeConfig({}, { notMaintainers }), 'which are the only ones that can');
+	t.equal(mergeConfig({ notMaintainers }, {}).notMaintainers, notMaintainers, 'an account’s apply');
+	t.equal(mergeConfig({ notMaintainers, protection: {} }, { protection: {} }).notMaintainers, notMaintainers, 'even when the repository’s own file sets `protection` to `true`');
+	t.end();
+});
+
 test('parseConfig: `sync`', (t) => {
 	[true, false].forEach((sync) => {
 		t.deepEqual(parseConfig(JSON.stringify({ sync }), file), { config: { sync }, error: null }, `\`${sync}\`: sets only \`sync\``);

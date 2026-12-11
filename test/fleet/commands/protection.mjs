@@ -536,3 +536,38 @@ test('fleet/commands: on the branch protection drift report, `/fix` protecting a
 	t.deepEqual(writes(pinnedForce.requests)[0]?.body, protectedBody(true, true), 'writing what’s pinned, and enforcing admins, which isn’t');
 	t.end();
 });
+
+test('fleet/commands: on the branch protection drift report, `/fix` treats an organization’s repositories as having unknown maintainers until it approves Members (read)', (t) => {
+	const reading = {
+		contents: 'read',
+		metadata: 'read',
+		administration: 'write',
+	};
+	/** @type {(members: Record<string, string>) => GitHubScenario} */
+	const githubWith = (members) => githubFor(
+		{
+			a: { protection: protection() },
+			b: { protection: protection() },
+			c: { protection: protection() },
+			solo: { protection: protection({ admins: false }) },
+		},
+		{
+			installations: [{ id: 1, account: { login: 'ljharb', type: 'Organization' }, permissions: { ...reading, ...members } }],
+			appPermissions: { ...reading, members: 'read' },
+			collaborators: { 'ljharb/solo': maintainers.slice(1) },
+			orgOwners: { ljharb: [{ login: 'bob', type: 'User' }] },
+		},
+	);
+	const line = '/fix ljharb/solo';
+
+	const waiting = command(t, line, githubWith({}));
+	t.equal(waiting.status, 0, 'exits successfully');
+	t.deepEqual(replies(waiting.requests), [expectedReply(line, ['| `ljharb/solo` | nothing to fix |'], false)], 'it never changes enforcing admins on a protected branch there');
+	t.deepEqual(writes(waiting.requests), [], 'and writes nothing');
+	t.deepEqual(matching(waiting.requests, 'GET', /^\/orgs\//), [], 'without reading its owners');
+
+	const approved = command(t, line, githubWith({ members: 'read' }));
+	t.deepEqual(replies(approved.requests), [expectedReply(line, [`| \`ljharb/solo\` | changed: ${admins} |`], false)], 'once approved, an owner who’s also its only collaborator is one maintainer, so it’s fixed to the consensus as ever');
+	t.equal(matching(approved.requests, 'GET', /^\/orgs\/ljharb\/members/).length, 1, 'reading its owners once');
+	t.end();
+});
