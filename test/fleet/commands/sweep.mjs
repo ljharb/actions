@@ -225,9 +225,9 @@ test('aboutEach', (t) => {
 			comments(7, [`/fix tape-testing/tape\n\nsee ${server}/tape-testing/tape/pull/1`], 'mallory'),
 			comments(8, newReply('/fix tape-testing/tape', 1, [`| \`tape-testing/tape\` | opened https://example.com/tape-testing/tape/pull/2, see ${server}/tape-testing/tape/pull/625 and ${server}/ljharb/qs/pull/3 |`])),
 			comments(9, queueReply(['ljharb/qs'])),
-			comments(10, ['/merge ljharb'], 'maintainer'),
-			comments(11, ['/merge ljharb/qs ljharb'], 'maintainer'),
-			comments(12, ['/merge ljharb/qs other'], 'maintainer'),
+			comments(10, ['/merge ljharb/*'], 'maintainer'),
+			comments(11, ['/merge ljharb/qs ljharb/*'], 'maintainer'),
+			comments(12, ['/merge ljharb/qs other/*'], 'maintainer'),
 			[
 				{ id: 13, node_id: 'IC_13', user: { login: bot } }, // eslint-disable-line camelcase
 				{ id: 14, node_id: 'IC_14', body: '/merge tape-testing/tape', user: null }, // eslint-disable-line camelcase

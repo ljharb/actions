@@ -32,22 +32,22 @@ function filters({
 
 test('parseCommand: not a command', (t) => {
 	t.deepEqual(parseCommand(''), { type: 'none' }, 'an empty comment');
-	t.deepEqual(parseCommand('thanks!\n/fix ljharb'), { type: 'none' }, 'only the first line counts');
-	t.deepEqual(parseCommand('  please /fix ljharb'), { type: 'none' }, 'a command must start the line');
+	t.deepEqual(parseCommand('thanks!\n/fix ljharb/*'), { type: 'none' }, 'only the first line counts');
+	t.deepEqual(parseCommand('  please /fix ljharb/*'), { type: 'none' }, 'a command must start the line');
 	t.end();
 });
 
 test('parseCommand: commands', (t) => {
-	t.deepEqual(parseCommand('/fix ljharb'), {
-		type: 'fix', dryRun: false, line: '/fix ljharb', filters: filters({ accounts: ['ljharb'] }),
+	t.deepEqual(parseCommand('/fix ljharb/*'), {
+		type: 'fix', dryRun: false, line: '/fix ljharb/*', filters: filters({ accounts: ['ljharb'] }),
 	}, '`/fix`, with an account');
-	t.deepEqual(parseCommand('  /dry-run fix ljharb  \r\nmore text'), {
-		type: 'fix', dryRun: true, line: '/dry-run fix ljharb', filters: filters({ accounts: ['ljharb'] }),
+	t.deepEqual(parseCommand('  /dry-run fix ljharb/*  \r\nmore text'), {
+		type: 'fix', dryRun: true, line: '/dry-run fix ljharb/*', filters: filters({ accounts: ['ljharb'] }),
 	}, '`/dry-run fix`, on the trimmed first line');
-	t.deepEqual(parseCommand('/FIX LJHarb/QS, Rebase.YML node-twenties.yaml\tMissing drifted UNEXPECTED es-shims a-b-c'), {
+	t.deepEqual(parseCommand('/FIX LJHarb/QS, Rebase.YML node-twenties.yaml\tMissing drifted UNEXPECTED ES-Shims/* a-b-c/*'), {
 		type: 'fix',
 		dryRun: false,
-		line: '/FIX LJHarb/QS, Rebase.YML node-twenties.yaml\tMissing drifted UNEXPECTED es-shims a-b-c',
+		line: '/FIX LJHarb/QS, Rebase.YML node-twenties.yaml\tMissing drifted UNEXPECTED ES-Shims/* a-b-c/*',
 		filters: filters({
 			repositories: ['ljharb/qs'],
 			accounts: ['es-shims', 'a-b-c'],
@@ -55,9 +55,41 @@ test('parseCommand: commands', (t) => {
 			categories: ['missing', 'drifted', 'unexpected'],
 		}),
 	}, 'case-insensitive, separated by whitespace or commas, with every kind of filter, each lowercased');
-	t.deepEqual(parseCommand('/Dry-Run FIX ljharb ljharb'), {
-		type: 'fix', dryRun: true, line: '/Dry-Run FIX ljharb ljharb', filters: filters({ accounts: ['ljharb'] }),
+	t.deepEqual(parseCommand('/Dry-Run FIX ljharb/* LJHarb/*'), {
+		type: 'fix', dryRun: true, line: '/Dry-Run FIX ljharb/* LJHarb/*', filters: filters({ accounts: ['ljharb'] }),
 	}, 'a case-insensitive dry run; a repeated filter is one filter');
+	t.deepEqual(parseCommand('/fix missing/* drifted'), {
+		type: 'fix', dryRun: false, line: '/fix missing/* drifted', filters: filters({ accounts: ['missing'], categories: ['drifted'] }),
+	}, 'an account named like a kind of discrepancy is written as any other account is');
+	t.end();
+});
+
+test('parseCommand: a word alone is never an account', (t) => {
+	const accepted = 'Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), a workflow file name (`*.yml` or `*.yaml`), or a kind of discrepancy (`missing`, `drifted`, or `unexpected`).';
+	t.deepEqual(parseCommand('/fix ljharb'), {
+		type: 'error',
+		message: `Unknown filter: \`ljharb\`. ${accepted} An account is written with \`/*\`: \`ljharb/*\`.`,
+	}, 'a login alone is an unknown filter, with how to write it as an account');
+	t.deepEqual(parseCommand('/fix LJHarb es-shims missing @x'), {
+		type: 'error',
+		message: `Unknown filters: \`LJHarb\`, \`es-shims\`, \`@x\`. ${accepted} An account is written with \`/*\`: \`LJHarb/*\`, \`es-shims/*\`.`,
+	}, 'each, as typed; and only those that could be logins get the hint');
+	t.deepEqual(parseCommand('/fix -x/* a--b/* @x/*'), {
+		type: 'error',
+		message: `Unknown filters: \`-x/*\`, \`a--b/*\`, \`@x/*\`. ${accepted}`,
+	}, 'an account’s owner must be a login');
+	t.deepEqual(parseCommand('/merge es-shims ljharb/qs'), {
+		type: 'error',
+		message: 'Unknown filter: `es-shims`. Each filter of `/merge` here is a repository (`owner/name`) or an account (`owner/*`). An account is written with `/*`: `es-shims/*`.',
+	}, '`/merge` says only what it takes');
+	t.deepEqual(parseCommand('/fix ljharb', 'readme'), {
+		type: 'error',
+		message: 'Unknown filter: `ljharb`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`filename`, `heading`, `badges`, or `links`). An account is written with `/*`: `ljharb/*`.',
+	}, 'on the README drift report, which has no file names, its own kinds of discrepancy');
+	t.deepEqual(parseCommand('/fix protected strict', 'protection'), {
+		type: 'error',
+		message: 'Unknown filters: `protected`, `strict`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`unprotected`, `settings`, or `checks`). An account is written with `/*`: `protected/*`, `strict/*`.',
+	}, 'and on the branch protection drift report, its own');
 	t.end();
 });
 
@@ -67,17 +99,19 @@ test('parseCommand: errors', (t) => {
 	t.deepEqual(parseCommand('/dry-run ljharb'), { type: 'error', message: 'Unknown command: `/dry-run ljharb`.' }, 'a dry run of something other than `fix`');
 	t.deepEqual(parseCommand('/fix'), { type: 'error', message: '`/fix` needs at least one filter: every repository at once is too broad.' }, '`/fix` without filters');
 	t.deepEqual(parseCommand('/dry-run fix ,'), { type: 'error', message: '`/dry-run fix` needs at least one filter: every repository at once is too broad.' }, '`/dry-run fix` without filters');
-	t.deepEqual(parseCommand('/fix ljharb -leading trailing- a--b @someone <b>x</b> a/b/c x.json'), {
+	const accepted = 'Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), a workflow file name (`*.yml` or `*.yaml`), or a kind of discrepancy (`missing`, `drifted`, or `unexpected`).';
+	t.deepEqual(parseCommand('/fix ljharb/* -leading trailing- a--b @someone <b>x</b> a/b/c x.json'), {
 		type: 'error',
-		message: 'Unknown filters: `-leading`, `trailing-`, `a--b`, `@someone`, `<b>x</b>`, `a/b/c`, `x.json`.',
-	}, 'every unknown filter, quoted inertly, as typed');
-	t.deepEqual(parseCommand(`/fix ${'a'.repeat(40)}`), { type: 'error', message: `Unknown filter: \`${'a'.repeat(40)}\`.` }, 'one unknown filter: an account name too long for a login');
-	t.deepEqual(parseCommand(`/fix ${'a'.repeat(39)}`).type, 'fix', 'the longest login is an account');
+		message: `Unknown filters: \`-leading\`, \`trailing-\`, \`a--b\`, \`@someone\`, \`<b>x</b>\`, \`a/b/c\`, \`x.json\`. ${accepted}`,
+	}, 'every unknown filter, quoted inertly, as typed, and what a filter can be');
+	t.deepEqual(parseCommand(`/fix ${'a'.repeat(40)}/*`), { type: 'error', message: `Unknown filter: \`${'a'.repeat(40)}/*\`. ${accepted}` }, 'one unknown filter: an account name too long for a login');
+	t.deepEqual(parseCommand(`/fix ${'a'.repeat(40)}`), { type: 'error', message: `Unknown filter: \`${'a'.repeat(40)}\`. ${accepted}` }, 'which, alone, isn’t one either');
+	t.deepEqual(parseCommand(`/fix ${'a'.repeat(39)}/*`).type, 'fix', 'the longest login is an account');
 	t.deepEqual(parseCommand(`/frob${'x'.repeat(300)}`), { type: 'error', message: `Unknown command: \`/frob${'x'.repeat(300)}\`.` }, 'a long command is quoted whole');
-	t.deepEqual(parseCommand(`/fix ${'a'.repeat(250)}.json`), { type: 'error', message: `Unknown filter: \`${'a'.repeat(250)}.json\`.` }, 'as is a long filter');
+	t.deepEqual(parseCommand(`/fix ${'a'.repeat(250)}.json`), { type: 'error', message: `Unknown filter: \`${'a'.repeat(250)}.json\`. ${accepted}` }, 'as is a long filter');
 	t.deepEqual(parseCommand(`/fix ${Array.from({ length: 12 }, (_, i) => `@u${i}`).join(' ')}`), {
 		type: 'error',
-		message: `Unknown filters: ${Array.from({ length: 12 }, (_, i) => `\`@u${i}\``).join(', ')}.`,
+		message: `Unknown filters: ${Array.from({ length: 12 }, (_, i) => `\`@u${i}\``).join(', ')}. ${accepted}`,
 	}, 'and every one of many unknown filters is listed');
 	t.end();
 });
@@ -97,23 +131,23 @@ test('legend', (t) => {
 });
 
 test('parseCommand: `/merge`', (t) => {
-	t.deepEqual(parseCommand('/merge ljharb/qs es-shims'), {
-		type: 'merge', dryRun: false, line: '/merge ljharb/qs es-shims', filters: filters({ repositories: ['ljharb/qs'], accounts: ['es-shims'] }),
+	t.deepEqual(parseCommand('/merge ljharb/qs es-shims/*'), {
+		type: 'merge', dryRun: false, line: '/merge ljharb/qs es-shims/*', filters: filters({ repositories: ['ljharb/qs'], accounts: ['es-shims'] }),
 	}, '`/merge`, with a repository and an account');
-	t.deepEqual(parseCommand('/Dry-Run MERGE LJHarb'), {
-		type: 'merge', dryRun: true, line: '/Dry-Run MERGE LJHarb', filters: filters({ accounts: ['ljharb'] }),
+	t.deepEqual(parseCommand('/Dry-Run MERGE LJHarb/*'), {
+		type: 'merge', dryRun: true, line: '/Dry-Run MERGE LJHarb/*', filters: filters({ accounts: ['ljharb'] }),
 	}, '`/dry-run merge`, case-insensitively');
 	t.deepEqual(parseCommand('/merge'), { type: 'error', message: '`/merge` needs at least one filter: every repository at once is too broad.' }, '`/merge` without filters');
 	t.deepEqual(parseCommand('/dry-run merge'), { type: 'error', message: '`/dry-run merge` needs at least one filter: every repository at once is too broad.' }, '`/dry-run merge` without filters');
-	t.deepEqual(parseCommand('/merge ljharb Rebase.yml missing'), {
+	t.deepEqual(parseCommand('/merge ljharb/* Rebase.yml missing'), {
 		type: 'error',
-		message: '`/merge` takes only repository (`owner/name`) and account (`owner`) filters, not `rebase.yml`, `missing`.',
+		message: '`/merge` takes only repository (`owner/name`) and account (`owner/*`) filters, not `rebase.yml`, `missing`.',
 	}, 'a workflow file or a kind of discrepancy is rejected');
 	t.deepEqual(parseCommand('/dry-run merge drifted'), {
 		type: 'error',
-		message: '`/dry-run merge` takes only repository (`owner/name`) and account (`owner`) filters, not `drifted`.',
+		message: '`/dry-run merge` takes only repository (`owner/name`) and account (`owner/*`) filters, not `drifted`.',
 	}, 'by a dry run too');
-	t.deepEqual(parseCommand('/merge ljharb @someone rebase.yml'), { type: 'error', message: 'Unknown filter: `@someone`.' }, 'an unknown filter is rejected as for `/fix`');
+	t.deepEqual(parseCommand('/merge ljharb/* @someone rebase.yml'), { type: 'error', message: 'Unknown filter: `@someone`. Each filter of `/merge` here is a repository (`owner/name`) or an account (`owner/*`).' }, 'an unknown filter is rejected as for `/fix`');
 	t.deepEqual(parseCommand('/merged ljharb'), { type: 'error', message: 'Unknown command: `/merged ljharb`.' }, 'anything else is still an unknown command');
 	t.deepEqual(parseCommand('/dry-run'), { type: 'error', message: 'Unknown command: `/dry-run`.' }, 'as is a dry run of nothing');
 	t.end();
@@ -145,66 +179,66 @@ function anyFilters({
 }
 
 test('parseCommand: on the README drift report', (t) => {
-	t.deepEqual(parseCommand('/fix LJHarb/QS, Heading BADGES\tlinks es-shims', 'readme'), {
+	t.deepEqual(parseCommand('/fix LJHarb/QS, Heading BADGES\tlinks es-shims/*', 'readme'), {
 		type: 'fix',
 		dryRun: false,
-		line: '/fix LJHarb/QS, Heading BADGES\tlinks es-shims',
+		line: '/fix LJHarb/QS, Heading BADGES\tlinks es-shims/*',
 		filters: anyFilters({
 			repositories: ['ljharb/qs'],
 			accounts: ['es-shims'],
 			categories: ['heading', 'badges', 'links'],
 		}),
 	}, 'its kinds of discrepancy, case-insensitively, alongside repositories and accounts');
-	t.deepEqual(parseCommand('/dry-run fix ljharb links', 'readme'), {
-		type: 'fix', dryRun: true, line: '/dry-run fix ljharb links', filters: anyFilters({ accounts: ['ljharb'], categories: ['links'] }),
+	t.deepEqual(parseCommand('/dry-run fix ljharb/* links', 'readme'), {
+		type: 'fix', dryRun: true, line: '/dry-run fix ljharb/* links', filters: anyFilters({ accounts: ['ljharb'], categories: ['links'] }),
 	}, '`/dry-run fix`, with a kind of discrepancy');
-	t.deepEqual(parseCommand('/fix ljharb rebase.yml Node.YAML', 'readme'), {
+	t.deepEqual(parseCommand('/fix ljharb/* rebase.yml Node.YAML', 'readme'), {
 		type: 'error', message: '`rebase.yml`, `Node.YAML` are filters only on the workflow drift report’s issue, not this one.',
 	}, 'workflow file names are the other report’s filters there, as typed, since this report has no files');
-	t.deepEqual(parseCommand('/fix ljharb rebase.yml', 'readme'), {
+	t.deepEqual(parseCommand('/fix ljharb/* rebase.yml', 'readme'), {
 		type: 'error', message: '`rebase.yml` is a filter only on the workflow drift report’s issue, not this one.',
 	}, 'as is one');
 	// a word that's a kind of discrepancy only on the workflow drift report is a valid login, but never means an account on either report
 	t.deepEqual(parseCommand('/fix Missing drifted unexpected', 'readme'), {
 		type: 'error', message: '`Missing`, `drifted`, `unexpected` are filters only on the workflow drift report’s issue, not this one.',
 	}, 'the workflow drift report’s kinds of discrepancy are the other report’s filters there, not accounts');
-	t.deepEqual(parseCommand('/fix ljharb missing', 'readme'), {
+	t.deepEqual(parseCommand('/fix ljharb/* missing', 'readme'), {
 		type: 'error', message: '`missing` is a filter only on the workflow drift report’s issue, not this one.',
 	}, 'even alongside a filter of its own');
 	t.deepEqual(parseCommand('/fix Heading links'), {
 		type: 'error', message: '`Heading`, `links` are filters only on the README drift report’s issue, not this one.',
 	}, 'and, on the workflow drift report, the README drift report’s are too');
-	t.deepEqual(parseCommand('/fix ljharb badges', 'workflows'), {
+	t.deepEqual(parseCommand('/fix ljharb/* badges', 'workflows'), {
 		type: 'error', message: '`badges` is a filter only on the README drift report’s issue, not this one.',
 	}, 'as is one');
-	t.deepEqual(parseCommand('/fix ljharb/qs links/x heading-1'), {
-		type: 'fix', dryRun: false, line: '/fix ljharb/qs links/x heading-1', filters: anyFilters({ repositories: ['ljharb/qs', 'links/x'], accounts: ['heading-1'] }),
-	}, 'an account named like one is still matched by its repositories, and a login that only starts like one is an account');
-	t.deepEqual(parseCommand('/fix ljharb @someone links'), {
-		type: 'error', message: 'Unknown filter: `@someone`.',
+	t.deepEqual(parseCommand('/fix ljharb/qs links/x heading-1/*'), {
+		type: 'fix', dryRun: false, line: '/fix ljharb/qs links/x heading-1/*', filters: anyFilters({ repositories: ['ljharb/qs', 'links/x'], accounts: ['heading-1'] }),
+	}, 'an account named like one is still matched by its repositories, and a login that only starts like one is an account too');
+	t.deepEqual(parseCommand('/fix ljharb/* @someone links'), {
+		type: 'error', message: 'Unknown filter: `@someone`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), a workflow file name (`*.yml` or `*.yaml`), or a kind of discrepancy (`missing`, `drifted`, or `unexpected`).',
 	}, 'an unknown filter is reported first');
 	t.end();
 });
 
 test('parseCommand: `/merge` on the README drift report', (t) => {
-	t.deepEqual(parseCommand('/merge ljharb/qs es-shims', 'readme'), {
-		type: 'merge', dryRun: false, line: '/merge ljharb/qs es-shims', filters: anyFilters({ repositories: ['ljharb/qs'], accounts: ['es-shims'] }),
+	t.deepEqual(parseCommand('/merge ljharb/qs es-shims/*', 'readme'), {
+		type: 'merge', dryRun: false, line: '/merge ljharb/qs es-shims/*', filters: anyFilters({ repositories: ['ljharb/qs'], accounts: ['es-shims'] }),
 	}, 'with a repository and an account');
-	t.deepEqual(parseCommand('/merge ljharb badges Links', 'readme'), {
+	t.deepEqual(parseCommand('/merge ljharb/* badges Links', 'readme'), {
 		type: 'error',
-		message: '`/merge` takes only repository (`owner/name`) and account (`owner`) filters, not `badges`, `links`.',
+		message: '`/merge` takes only repository (`owner/name`) and account (`owner/*`) filters, not `badges`, `links`.',
 	}, 'a kind of discrepancy is rejected');
 	t.deepEqual(parseCommand('/dry-run merge heading', 'readme'), {
 		type: 'error',
-		message: '`/dry-run merge` takes only repository (`owner/name`) and account (`owner`) filters, not `heading`.',
+		message: '`/dry-run merge` takes only repository (`owner/name`) and account (`owner/*`) filters, not `heading`.',
 	}, 'by a dry run too');
-	t.deepEqual(parseCommand('/merge ljharb rebase.yml', 'readme'), {
+	t.deepEqual(parseCommand('/merge ljharb/* rebase.yml', 'readme'), {
 		type: 'error', message: '`rebase.yml` is a filter only on the workflow drift report’s issue, not this one.',
 	}, 'a workflow file name is the other report’s filter, not one `/merge` rejects');
-	t.deepEqual(parseCommand('/dry-run merge ljharb missing', 'readme'), {
+	t.deepEqual(parseCommand('/dry-run merge ljharb/* missing', 'readme'), {
 		type: 'error', message: '`missing` is a filter only on the workflow drift report’s issue, not this one.',
 	}, 'as is the workflow drift report’s kind of discrepancy');
-	t.deepEqual(parseCommand('/merge ljharb heading', 'workflows'), {
+	t.deepEqual(parseCommand('/merge ljharb/* heading', 'workflows'), {
 		type: 'error', message: '`heading` is a filter only on the README drift report’s issue, not this one.',
 	}, 'and, on the workflow drift report, the README drift report’s');
 	t.end();
@@ -224,11 +258,20 @@ test('parseCommand: on either report', (t) => {
 	t.deepEqual(parseCommand('/fix owner/name links', 'any'), {
 		type: 'fix', dryRun: false, line: '/fix owner/name links', filters: anyFilters({ repositories: ['owner/name'], categories: ['links'] }),
 	}, 'a README drift report command');
-	t.deepEqual(parseCommand('/merge ljharb links', 'any'), {
+	t.deepEqual(parseCommand('/merge ljharb/* links', 'any'), {
 		type: 'error',
-		message: '`/merge` takes only repository (`owner/name`) and account (`owner`) filters, not `links`.',
+		message: '`/merge` takes only repository (`owner/name`) and account (`owner/*`) filters, not `links`.',
 	}, '`/merge` still rejects either report’s kinds of discrepancy');
-	t.deepEqual(parseCommand('/fix ljharb @someone', 'any'), { type: 'error', message: 'Unknown filter: `@someone`.' }, 'anything else is still an unknown filter');
+	t.deepEqual(parseCommand('/fix ljharb/* @someone', 'any'), {
+		type: 'error',
+		message: 'Unknown filter: `@someone`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), a workflow file name (`*.yml` or `*.yaml`), or a kind of discrepancy (`missing`, `drifted`, `unexpected`, `filename`, `heading`, `badges`, `links`, `unprotected`, `settings`, or `checks`).',
+	}, 'anything else is still an unknown filter');
+	t.deepEqual(parseCommand('/fix LJHarb missing', 'any'), {
+		type: 'fix',
+		dryRun: false,
+		line: '/fix LJHarb missing',
+		filters: anyFilters({ accounts: ['ljharb'], categories: ['missing'] }),
+	}, 'a bare login, as a command from before accounts were written `owner/*`, is read as the account it was then');
 	t.deepEqual(parseCommand('/fix missing drifted unexpected heading badges links', 'any'), {
 		type: 'fix',
 		dryRun: false,
@@ -266,10 +309,10 @@ test('legend: the README drift report', (t) => {
 });
 
 test('parseCommand: the branch protection drift report', (t) => {
-	t.deepEqual(parseCommand('/fix ljharb/a ljharb Unprotected settings checks', 'protection'), {
+	t.deepEqual(parseCommand('/fix ljharb/a ljharb/* Unprotected settings checks', 'protection'), {
 		type: 'fix',
 		dryRun: false,
-		line: '/fix ljharb/a ljharb Unprotected settings checks',
+		line: '/fix ljharb/a ljharb/* Unprotected settings checks',
 		filters: anyFilters({
 			repositories: ['ljharb/a'],
 			accounts: ['ljharb'],
@@ -278,14 +321,14 @@ test('parseCommand: the branch protection drift report', (t) => {
 	}, 'repositories, accounts, and its own kinds of discrepancy');
 	t.equal(parseCommand('/dry-run fix unprotected', 'protection').type, 'fix', 'with `/dry-run`');
 	[
-		['/merge ljharb', '`/merge` isn’t a command on the branch protection drift report’s issue: its `/fix` opens no PRs, so there are none to merge.'],
-		['/dry-run merge ljharb', '`/dry-run merge` isn’t a command on the branch protection drift report’s issue: its `/fix` opens no PRs, so there are none to merge.'],
+		['/merge ljharb/*', '`/merge` isn’t a command on the branch protection drift report’s issue: its `/fix` opens no PRs, so there are none to merge.'],
+		['/dry-run merge ljharb/*', '`/dry-run merge` isn’t a command on the branch protection drift report’s issue: its `/fix` opens no PRs, so there are none to merge.'],
 		['/fix rebase.yml', '`rebase.yml` is a filter only on the workflow drift report’s issue, not this one.'],
 		['/fix heading missing badges', '`heading`, `badges` are filters only on the README drift report’s issue, and `missing` is a filter only on the workflow drift report’s issue, not this one.'],
 	].forEach(([line, message]) => {
 		t.deepEqual(parseCommand(line, 'protection'), { type: 'error', message }, `${line}: is an error`);
 	});
-	t.deepEqual(parseCommand('/fix ljharb checks', 'readme'), { type: 'error', message: '`checks` is a filter only on the branch protection drift report’s issue, not this one.' }, 'its kinds of discrepancy are only its own');
+	t.deepEqual(parseCommand('/fix ljharb/* checks', 'readme'), { type: 'error', message: '`checks` is a filter only on the branch protection drift report’s issue, not this one.' }, 'its kinds of discrepancy are only its own');
 	t.deepEqual(parseCommand('/fix unprotected settings', 'workflows'), { type: 'error', message: '`unprotected`, `settings` are filters only on the branch protection drift report’s issue, not this one.' }, 'on either other report');
 	t.deepEqual(parseCommand('/fix checks', 'any'), {
 		type: 'fix',
@@ -293,7 +336,7 @@ test('parseCommand: the branch protection drift report', (t) => {
 		line: '/fix checks',
 		filters: anyFilters({ categories: ['checks'] }),
 	}, 'and are filters of any report’s');
-	t.deepEqual(parseCommand('/merge ljharb', 'any').type, 'merge', 'where `/merge` still is a command');
+	t.deepEqual(parseCommand('/merge ljharb/*', 'any').type, 'merge', 'where `/merge` still is a command');
 	t.end();
 });
 

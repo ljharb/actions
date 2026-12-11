@@ -102,8 +102,9 @@ const admins = '`enforce_admins`: `false` → `true`';
 test('fleet/commands: replies on the branch protection drift report with its own legend to anything it can’t run', (t) => {
 	[
 		['/frob', 'Unknown command: `/frob`.'],
-		['/merge ljharb', '`/merge` isn’t a command on the branch protection drift report’s issue: its `/fix` opens no PRs, so there are none to merge.'],
-		['/fix ljharb links rebase.yml', '`links` is a filter only on the README drift report’s issue, and `rebase.yml` is a filter only on the workflow drift report’s issue, not this one.'],
+		['/merge ljharb/*', '`/merge` isn’t a command on the branch protection drift report’s issue: its `/fix` opens no PRs, so there are none to merge.'],
+		['/fix ljharb/* other frob_nicate', 'Unknown filters: `other`, `frob_nicate`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`unprotected`, `settings`, or `checks`). An account is written with `/*`: `other/*`.'],
+		['/fix ljharb/* links rebase.yml', '`links` is a filter only on the README drift report’s issue, and `rebase.yml` is a filter only on the workflow drift report’s issue, not this one.'],
 	].forEach(([line, message]) => {
 		const { status, requests } = command(t, line);
 		t.equal(status, 0, `${line}: exits successfully`);
@@ -114,7 +115,7 @@ test('fleet/commands: replies on the branch protection drift report with its own
 });
 
 test('fleet/commands: `/dry-run fix` on the branch protection drift report says what it would change, and changes nothing', (t) => {
-	const line = '/dry-run fix ljharb';
+	const line = '/dry-run fix ljharb/*';
 	const {
 		status,
 		stdout,
@@ -178,7 +179,7 @@ test('fleet/commands: `/fix` on the branch protection drift report changes each 
 });
 
 test('fleet/commands: on the branch protection drift report, a kind of discrepancy filters what `/fix` fixes', (t) => {
-	const line = '/fix ljharb checks';
+	const line = '/fix ljharb/* checks';
 	const { requests } = command(t, line);
 	t.deepEqual(replies(requests), [expectedReply(line, [
 		'| `ljharb/checksonly` | changed: requires `tests / pretest` |',
@@ -186,7 +187,7 @@ test('fleet/commands: on the branch protection drift report, a kind of discrepan
 	], false)], 'only repositories with missing checks, and only those, not an unprotected one');
 	t.equal(writes(requests)[1]?.body.enforce_admins, false, 'leaving the settings as they are');
 
-	const unprotected = '/fix ljharb unprotected';
+	const unprotected = '/fix ljharb/* unprotected';
 	const protecting = command(t, unprotected);
 	t.equal(writes(protecting.requests).length, 2, 'protecting the unprotected ones, a private one too');
 	t.equal(writes(protecting.requests)[0]?.path, '/repos/ljharb/bare/branches/main/protection', 'starting with the public one');
@@ -199,7 +200,7 @@ test('fleet/commands: on the branch protection drift report, a kind of discrepan
 });
 
 test('fleet/commands: on the branch protection drift report, `/fix` fails a repository it can’t fix, and carries on', (t) => {
-	const line = '/fix ljharb settings';
+	const line = '/fix ljharb/* settings';
 	const failing = command(t, line, githubFor(fleet, { protectionWriteError: { status: 422, body: { message: 'Validation Failed' } } }));
 	t.equal(failing.status, 1, 'fails the run');
 	t.match(replies(failing.requests)[0], /^\| `ljharb\/drifted` \| failed: `Validation Failed` \|$/m, 'saying which failed, and why');
@@ -209,7 +210,7 @@ test('fleet/commands: on the branch protection drift report, `/fix` fails a repo
 	t.match(replies(configured.requests)[0], /^\| `ljharb\/drifted` \| failed: `.*can only pin settings in the account’s defaults.*` \|$/m, 'a config error fails it, rather than fixing it against anything else');
 	t.deepEqual(writes(configured.requests), [], 'without writing anything');
 
-	const waiting = command(t, '/fix ljharb settings', githubFor(fleet, { installations: [{ id: 1, account: { login: 'ljharb' }, permissions: { metadata: 'read', contents: 'write', pull_requests: 'write', workflows: 'write', issues: 'write', administration: 'read' } }] })); // eslint-disable-line camelcase
+	const waiting = command(t, '/fix ljharb/* settings', githubFor(fleet, { installations: [{ id: 1, account: { login: 'ljharb' }, permissions: { metadata: 'read', contents: 'write', pull_requests: 'write', workflows: 'write', issues: 'write', administration: 'read' } }] })); // eslint-disable-line camelcase
 	t.match(replies(waiting.requests)[0], /⏳ Waiting on permission approval: `ljharb`/, 'an installation that hasn’t approved writing protection is waiting');
 	t.deepEqual(writes(waiting.requests), [], 'and nothing is written');
 	t.end();
@@ -259,10 +260,10 @@ test('fleet/commands: on the branch protection drift report, `/fix` writes only 
 	const change = '`required_linear_history`: `true` → `false`';
 	const rows = ['a1', 'a2', 'a3'].map((name) => `| \`ljharb/${name}\` | %s: ${change} |`);
 
-	const dryRun = run('/dry-run fix ljharb', githubWith('read'));
-	t.deepEqual(replies(dryRun.requests), [expectedReply('/dry-run fix ljharb', rows.map((row) => row.replace('%s', 'would change')), true)], 'a dry run tells the consensus from every account’s public repositories');
+	const dryRun = run('/dry-run fix ljharb/*', githubWith('read'));
+	t.deepEqual(replies(dryRun.requests), [expectedReply('/dry-run fix ljharb/*', rows.map((row) => row.replace('%s', 'would change')), true)], 'a dry run tells the consensus from every account’s public repositories');
 
-	const real = run('/fix ljharb', githubWith('read'));
+	const real = run('/fix ljharb/*', githubWith('read'));
 	t.equal(real.status, 0, 'exits successfully');
 	const [body] = replies(real.requests);
 	t.equal(body.split('\n').filter((l) => l.startsWith('| `')).join('\n'), rows.map((row) => row.replace('%s', 'changed')).join('\n'), 'so does a real one, even with an installation that can only read: it changes what the dry run said it would');
@@ -270,10 +271,10 @@ test('fleet/commands: on the branch protection drift report, `/fix` writes only 
 	t.deepEqual(writes(real.requests).map((w) => [w.path, w.body.required_linear_history]), ['a1', 'a2', 'a3'].map((name) => [`/repos/ljharb/${name}/branches/main/protection`, false]), 'writing only what it said');
 	t.ok(writes(real.requests).every((w) => !('contexts' in w.body.required_status_checks)), 'naming the checks only in `checks`, never also in `contexts`');
 
-	const other = run('/fix other', githubWith('read'));
+	const other = run('/fix other/*', githubWith('read'));
 	t.deepEqual(writes(other.requests), [], 'nothing of a read-only installation’s is written');
 
-	const appless = run('/fix ljharb', githubWith('read', { ...granted, administration: 'read' }));
+	const appless = run('/fix ljharb/*', githubWith('read', { ...granted, administration: 'read' }));
 	t.deepEqual(writes(appless.requests).length, 0, 'without the App itself having it, nothing is written');
 	t.match(replies(appless.requests)[0], /⚠️ Some repositories could not be read/, 'and the reply says some repositories weren’t considered');
 	t.ok(appless.stdout.includes('the App itself doesn’t have permissions this needs (administration: write)'), 'and the run’s log says why');

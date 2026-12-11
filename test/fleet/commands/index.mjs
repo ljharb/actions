@@ -219,10 +219,10 @@ function shown(text) {
 test('fleet/commands: ignores anything but a command on the report issue', (t) => {
 	const events = [
 		['no issue', {}],
-		['a PR', { issue: { ...report, pull_request: {} }, comment: comment('/fix ljharb') }], // eslint-disable-line camelcase
-		['an issue without a body', { issue: { ...report, body: null }, comment: comment('/fix ljharb') }],
-		['an issue without the marker', { issue: { ...report, body: 'some other issue' }, comment: comment('/fix ljharb') }],
-		['an issue without a creator', { issue: { number: 9, body: marker }, comment: comment('/fix ljharb') }],
+		['a PR', { issue: { ...report, pull_request: {} }, comment: comment('/fix ljharb/*') }], // eslint-disable-line camelcase
+		['an issue without a body', { issue: { ...report, body: null }, comment: comment('/fix ljharb/*') }],
+		['an issue without the marker', { issue: { ...report, body: 'some other issue' }, comment: comment('/fix ljharb/*') }],
+		['an issue without a creator', { issue: { number: 9, body: marker }, comment: comment('/fix ljharb/*') }],
 	];
 	events.forEach(([label, event]) => {
 		const { status, stdout, requests } = run(t, { event });
@@ -232,13 +232,13 @@ test('fleet/commands: ignores anything but a command on the report issue', (t) =
 	});
 
 	['mallory', 'other-app[bot]'].forEach((login) => {
-		const { status, stdout, requests } = run(t, { event: { issue: { ...report, user: { login } }, comment: comment('/fix ljharb') } });
+		const { status, stdout, requests } = run(t, { event: { issue: { ...report, user: { login } }, comment: comment('/fix ljharb/*') } });
 		t.equal(status, 0, `an issue ${login} created: exits successfully`);
 		t.match(stdout, notReport, `an issue ${login} created: says why it does nothing`);
 		t.deepEqual(requests.map((r) => `${r.method} ${r.path}`), ['GET /app'], `an issue ${login} created: only reads the App, to compare its bot’s login`);
 	});
 
-	const other = run(t, { event: { issue: report, comment: comment('thanks!\n/fix ljharb') } });
+	const other = run(t, { event: { issue: report, comment: comment('thanks!\n/fix ljharb/*') } });
 	t.equal(other.status, 0, 'a comment that is not a command: exits successfully');
 	t.match(other.stdout, /^not a command; nothing to do$/m, 'says why it does nothing');
 	t.deepEqual(other.requests, [], 'makes no request');
@@ -261,7 +261,7 @@ test('fleet/commands: only people with write access can run commands', (t) => {
 	/** @type {[string, Record<string, string>][]} */
 	const cases = [['no access', {}], ['read access', { maintainer: 'read' }]];
 	cases.forEach(([label, permissions]) => {
-		const { status, stdout, requests } = run(t, { event: { issue: report, comment: comment('/fix ljharb') }, commands: { permissions } });
+		const { status, stdout, requests } = run(t, { event: { issue: report, comment: comment('/fix ljharb/*') }, commands: { permissions } });
 		t.equal(status, 0, `${label}: exits successfully`);
 		const rest = asBot(t, requests, label);
 		t.deepEqual(
@@ -285,7 +285,8 @@ test('fleet/commands: replies with the legend to anything it can’t run', (t) =
 		['/frobnicate <b>everything</b>', 'Unknown command: `/frobnicate <b>everything</b>`.'],
 		['/fix', '`/fix` needs at least one filter: every repository at once is too broad.'],
 		['/dry-run fix', '`/dry-run fix` needs at least one filter: every repository at once is too broad.'],
-		['/fix ljharb @everyone ![x](https://evil.example)', 'Unknown filters: `@everyone`, `![x](https://evil.example)`.'],
+		['/fix ljharb/* @everyone ![x](https://evil.example)', 'Unknown filters: `@everyone`, `![x](https://evil.example)`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), a workflow file name (`*.yml` or `*.yaml`), or a kind of discrepancy (`missing`, `drifted`, or `unexpected`).'],
+		['/dry-run fix ljharb', 'Unknown filter: `ljharb`. Each filter of `/dry-run fix` here is a repository (`owner/name`), an account (`owner/*`), a workflow file name (`*.yml` or `*.yaml`), or a kind of discrepancy (`missing`, `drifted`, or `unexpected`). An account is written with `/*`: `ljharb/*`.'],
 	];
 	cases.forEach(([body, expected]) => {
 		const { status, stdout, requests } = run(t, { event: { issue: report, comment: comment(body, 'admin-person') }, commands: { permissions: { 'admin-person': 'admin' } } });
@@ -340,7 +341,7 @@ test('fleet/commands: a reply too long for one comment goes on in more, with not
 test('fleet/commands: dry run', (t) => {
 	const drifted = replacing('rebase.yml', 'nope\n');
 	const { status, stdout, requests, summary } = run(t, {
-		event: { issue: report, comment: comment('/dry-run fix ljharb') },
+		event: { issue: report, comment: comment('/dry-run fix ljharb/*') },
 		github: {
 			installations: [
 				{ id: 1, account: { login: 'ljharb' } },
@@ -393,7 +394,7 @@ test('fleet/commands: dry run', (t) => {
 	t.match(stdout, /^::warning::installation 3: /m, 'including an installation that can’t be read');
 	const missing = ['node-pretest.yml', 'rebase.yml', 'require-allow-edits.yml'].map((name) => `\`.github/workflows/${name}\`: added, since it’s missing`);
 	const body = expectedReply(
-		'/dry-run fix ljharb',
+		'/dry-run fix ljharb/*',
 		[
 			'| `ljharb/drifted` | would update https://github.com/ljharb/drifted/pull/4<br>`.github/workflows/rebase.yml`: rewritten from its template, since it has drifted |',
 			'| `ljharb/fresh` | would create a PR<br>`.github/workflows/node-pretest.yml`: rewritten from its template, since it has drifted |',
@@ -426,7 +427,7 @@ test('fleet/commands: dry run', (t) => {
 
 test('fleet/commands: an account whose installation is waiting on it to approve the App’s permissions is said in the reply', (t) => {
 	const { status, stdout, requests } = run(t, {
-		event: { issue: report, comment: comment('/dry-run fix es-shims') },
+		event: { issue: report, comment: comment('/dry-run fix es-shims/*') },
 		github: {
 			installations: [
 				{ id: 1, account: { login: 'ljharb' }, permissions: { contents: 'read', metadata: 'read' } },
@@ -445,7 +446,7 @@ test('fleet/commands: an account whose installation is waiting on it to approve 
 		replies(requests),
 		[
 			expectedReply(
-				'/dry-run fix es-shims',
+				'/dry-run fix es-shims/*',
 				[],
 				[
 					'No repository matches those filters.',
@@ -499,7 +500,7 @@ test('fleet/commands: filters', (t) => {
 	/** @type {[string, string[], string[]?][]} */
 	const cases = [
 		[
-			'/dry-run fix es-shims inspect-js',
+			'/dry-run fix es-shims/* inspect-js/*',
 			[
 				`| \`es-shims/c\` | ${create(add('node-pretest.yml'), rewrite('rebase.yml'))} |`,
 				`| \`inspect-js/d\` | ${create('`.github/workflows/node-tens.yml`: deleted, since it’s unexpected')} |`,
@@ -507,7 +508,7 @@ test('fleet/commands: filters', (t) => {
 		],
 		// a private repository matches like any other, but is never mentioned
 		[
-			'/dry-run fix REBASE.yml ljharb',
+			'/dry-run fix REBASE.yml LJHarb/*',
 			[
 				`| \`ljharb/a\` | ${create(add('rebase.yml'))} |`,
 				`| \`ljharb/b\` | ${create(rewrite('rebase.yml'))} |`,
@@ -528,7 +529,7 @@ test('fleet/commands: filters', (t) => {
 			],
 		],
 		[
-			'/dry-run fix ljharb/clean ljharb/b inspect-js/d ljharb',
+			'/dry-run fix ljharb/clean ljharb/b inspect-js/d ljharb/*',
 			[
 				`| \`ljharb/b\` | ${create(rewrite('rebase.yml'))} |`,
 				'| `ljharb/clean` | nothing to fix |',
@@ -539,13 +540,13 @@ test('fleet/commands: filters', (t) => {
 		['/dry-run fix ljharb/nope', [], ['No repository matches those filters.']],
 		['/dry-run fix ljharb/secret ljharb/secret', [], ['No repository matches those filters.']],
 		[
-			'/dry-run fix ljharb missing',
+			'/dry-run fix ljharb/* missing',
 			[
 				`| \`ljharb/a\` | ${create(add('node-pretest.yml'), add('rebase.yml'), add('require-allow-edits.yml'))} |`,
 			],
 		],
 		[
-			'/dry-run fix ljharb',
+			'/dry-run fix ljharb/*',
 			[
 				`| \`ljharb/a\` | ${create(add('node-pretest.yml'), add('rebase.yml'), add('require-allow-edits.yml'))} |`,
 				`| \`ljharb/b\` | ${create(rewrite('rebase.yml'))} |`,
@@ -554,7 +555,7 @@ test('fleet/commands: filters', (t) => {
 		],
 		// naming every allowed account narrows nothing
 		[
-			'/dry-run fix inspect-js ljharb es-shims',
+			'/dry-run fix inspect-js/* ljharb/* es-shims/*',
 			[
 				`| \`es-shims/c\` | ${create(add('node-pretest.yml'), rewrite('rebase.yml'))} |`,
 				`| \`inspect-js/d\` | ${create('`.github/workflows/node-tens.yml`: deleted, since it’s unexpected')} |`,
@@ -563,15 +564,15 @@ test('fleet/commands: filters', (t) => {
 				'| `ljharb/gone` | failed: `could not read the repository’s state` |',
 			],
 		],
-		['/dry-run fix ljharb missing es-shims/c', [], ['No repository matches those filters.']],
+		['/dry-run fix ljharb/* missing es-shims/c', [], ['No repository matches those filters.']],
 	];
 	// which of them match `ljharb/secret`, which has every standard file missing
 	const privateMatches = new Set([
-		'/dry-run fix REBASE.yml ljharb',
+		'/dry-run fix REBASE.yml LJHarb/*',
 		'/dry-run fix ljharb/secret ljharb/secret',
-		'/dry-run fix ljharb missing',
-		'/dry-run fix ljharb',
-		'/dry-run fix inspect-js ljharb es-shims',
+		'/dry-run fix ljharb/* missing',
+		'/dry-run fix ljharb/*',
+		'/dry-run fix inspect-js/* ljharb/* es-shims/*',
 	]);
 	cases.forEach(([line, rows, extra = []]) => {
 		const { status, stdout, requests } = run(t, {
@@ -879,7 +880,7 @@ test('fleet/commands: a private repository’s outcome is never output, and is a
 		requests,
 		summary,
 	} = run(t, {
-		event: { issue: report, comment: comment('/fix ljharb') },
+		event: { issue: report, comment: comment('/fix ljharb/*') },
 		github: {
 			installations: [{ id: 1, account: { login: 'ljharb' } }],
 			installationRepos: { 1: names.map((n) => installedRepo('ljharb', n, { private: n.endsWith('-secret') })) },
@@ -1131,7 +1132,7 @@ test('fleet/commands: the App’s PR keeps `.github/ljharb-actions.json` out of 
 test('fleet/commands: a reply too long for a comment goes on in more, splitting only between rows', (t) => {
 	const names = Array.from({ length: 400 }, (_, i) => `${'a-rather-long-repository-name-'.repeat(5)}${String(i).padStart(3, '0')}`);
 	const { status, stdout, requests, summary } = run(t, {
-		event: { issue: report, comment: comment('/dry-run fix ljharb') },
+		event: { issue: report, comment: comment('/dry-run fix ljharb/*') },
 		github: {
 			installations: [{ id: 1, account: { login: 'ljharb' } }],
 			// none of them can be read, so each fails
@@ -1150,7 +1151,7 @@ test('fleet/commands: a reply too long for a comment goes on in more, splitting 
 	});
 	const rows = bodies.flatMap((body) => body.split('\n').filter((l) => l.startsWith('| `ljharb/')));
 	t.deepEqual(rows, names.map((n) => `| \`ljharb/${n}\` | failed: \`could not read the repository’s state\` |`), 'every row is in one of them, whole, in order, saying why it failed');
-	t.ok(bodies[0].startsWith('`/dry-run fix ljharb` (a dry run, so nothing was changed; see [the run](https://github.com/ljharb/actions/actions/runs/42)):\n\n| Repository | Outcome |'), 'the first starts the reply');
+	t.ok(bodies[0].startsWith('`/dry-run fix ljharb/*` (a dry run, so nothing was changed; see [the run](https://github.com/ljharb/actions/actions/runs/42)):\n\n| Repository | Outcome |'), 'the first starts the reply');
 	t.ok(bodies.at(-1)?.endsWith(`\n\n${privateNote(true)}`), 'and the last ends it, saying that any private repositories matching were processed too');
 	t.equal(summary, bodies.join('\n\n---\n\n'), 'the run summary has every comment');
 	bodies.concat(summary).forEach((body) => {
@@ -1161,7 +1162,7 @@ test('fleet/commands: a reply too long for a comment goes on in more, splitting 
 });
 
 test('fleet/commands: a reply too long for a run summary has as much of it as fits, and says where the rest is', (t) => {
-	const line = `/dry-run fix ${'ljharb '.repeat(160000)}`.trim();
+	const line = `/dry-run fix ${'ljharb/* '.repeat(125000)}`.trim();
 	const { status, stdout, requests, summary } = run(t, { event: { issue: report, comment: comment(line) } });
 	t.equal(status, 0, 'exits successfully');
 	const bodies = replies(requests);
@@ -1178,13 +1179,13 @@ test('fleet/commands: a reply too long for a run summary has as much of it as fi
 	t.deepEqual(inSummary, bodies.slice(0, inSummary.length), 'each as it is in the reply');
 	const links = bodies.slice(inSummary.length).map((_, i) => `[${inSummary.length + i + 1}](https://github.com/ljharb/actions/issues/9#issuecomment-${inSummary.length + i + 1})`);
 	t.equal(rest, `The rest of the reply (from part ${inSummary.length + 1} of ${bodies.length}) doesn’t fit in this run summary (GitHub’s limit for one is 1 MiB); it’s in its comments on the issue: ${links.join(', ')}.`, 'then where the rest is');
-	t.notOk(stdout.includes('ljharb ljharb'), 'the log never repeats the command, which could name a private repository');
+	t.notOk(stdout.includes('ljharb/* ljharb/*'), 'the log never repeats the command, which could name a private repository');
 
 	t.end();
 });
 
 test('fleet/commands: a reply that fails partway is still in the run summary, as far as it has room', (t) => {
-	const line = `/dry-run fix ${'ljharb '.repeat(160000)}`.trim();
+	const line = `/dry-run fix ${'ljharb/* '.repeat(125000)}`.trim();
 	const { status, stdout, requests, summary } = run(t, {
 		event: { issue: report, comment: comment(line) },
 		github: { commentErrorAfter: 2 },
@@ -1222,7 +1223,7 @@ test('fleet/commands: an error that isn’t an `Error`, and the system temp dire
 	});
 
 	const { status, stdout, requests } = run(t, {
-		event: { issue: report, comment: comment('/fix ljharb') },
+		event: { issue: report, comment: comment('/fix ljharb/*') },
 		github: {
 			installations: [{ id: 1, account: { login: 'ljharb' } }],
 			installationRepos: { 1: [installedRepo('ljharb', 'conflict'), installedRepo('ljharb', 'plain'), installedRepo('ljharb', 'unexpected')] },
@@ -1260,19 +1261,19 @@ test('fleet/commands: failures', (t) => {
 	t.match(noEvent.stdout, /^::error::Error: ENOENT/m, 'with the error');
 
 	const thrown = run(t, {
-		event: { issue: report, comment: comment('/fix ljharb') },
+		event: { issue: report, comment: comment('/fix ljharb/*') },
 		env: { GITHUB_REPOSITORY: 'fleet-test-throw' },
 		throwStringOnSplit: 'fleet-test-throw',
 	});
 	t.equal(thrown.status, 1, 'a thrown non-Error fails');
 	t.match(thrown.stdout, /^::error::fleet-test-throw$/m, 'with the stringified value');
 
-	const noKey = run(t, { event: { issue: report, comment: comment('/fix ljharb') }, env: { 'INPUT_PRIVATE-KEY': '' } });
+	const noKey = run(t, { event: { issue: report, comment: comment('/fix ljharb/*') }, env: { 'INPUT_PRIVATE-KEY': '' } });
 	t.equal(noKey.status, 1, 'a missing private key fails');
 	t.match(noKey.stdout, /^::error::Error: Input required and not supplied: private-key$/m, 'with the error');
 	t.deepEqual(noKey.requests, [], 'before any request');
 
-	const denied = run(t, { event: { issue: report, comment: comment('/fix ljharb') }, github: { deniedPermissions: ['issues'] } });
+	const denied = run(t, { event: { issue: report, comment: comment('/fix ljharb/*') }, github: { deniedPermissions: ['issues'] } });
 	t.equal(denied.status, 1, 'an App without the Issues permission fails');
 	t.ok(denied.stdout.split('\n').includes('::error::Error: the fleet GitHub App could not get a token to write issues in `ljharb/actions` (HTTP 422): the App needs the “Issues: Read and write” repository permission, and must be installed on `ljharb/actions`. After that permission is added to the App, its installation on `ljharb` must approve it (from the account’s settings, under “Applications”, or from GitHub’s email about it) before the App can use it.'), 'saying which permission it needs, and that its installation must approve it');
 	t.deepEqual(denied.requests.map((r) => `${r.method} ${r.path}`), ['GET /repos/ljharb/actions/installation', 'POST /app/installations/99/access_tokens'], 'having done nothing else: no permission check, reaction, or reply');
@@ -1282,7 +1283,7 @@ test('fleet/commands: failures', (t) => {
 
 test('fleet/commands: a bot’s comment is never read as a command, even on the report', (t) => {
 	const { status, stdout, requests } = run(t, {
-		event: { issue: report, comment: { ...comment('/fix ljharb', 'ljharb-fleet[bot]'), user: { login: 'ljharb-fleet[bot]', type: 'Bot' } } },
+		event: { issue: report, comment: { ...comment('/fix ljharb/*', 'ljharb-fleet[bot]'), user: { login: 'ljharb-fleet[bot]', type: 'Bot' } } },
 	});
 	t.equal(status, 0, 'succeeds');
 	t.match(stdout, /^a bot’s comment; nothing to do$/m, 'says why it did nothing');
@@ -1292,7 +1293,7 @@ test('fleet/commands: a bot’s comment is never read as a command, even on the 
 
 test('fleet/commands: a comment anywhere but the report never needs the App’s key', (t) => {
 	const { status, stdout, requests } = run(t, {
-		event: { issue: { number: 3, body: 'something else', user: { login: 'someone' } }, comment: comment('/fix ljharb') },
+		event: { issue: { number: 3, body: 'something else', user: { login: 'someone' } }, comment: comment('/fix ljharb/*') },
 		env: { 'INPUT_PRIVATE-KEY': '' },
 	});
 	t.equal(status, 0, 'succeeds without a private key');
@@ -1325,7 +1326,7 @@ test('fleet/commands: swapping the 👀 is only a best effort', (t) => {
 test('fleet/commands: a command that worked gets 🚀, and saying so failing only warns', (t) => {
 	[undefined, 500].forEach((finish) => {
 		const { status, stdout, requests } = run(t, {
-			event: { issue: report, comment: comment('/dry-run fix ljharb') },
+			event: { issue: report, comment: comment('/dry-run fix ljharb/*') },
 			commands: { permissions: { maintainer: 'write' }, reactions: finish ? { finish } : {} },
 		});
 		const label = finish ? 'adding the 🚀 fails' : 'adding the 🚀 works';
@@ -1570,7 +1571,7 @@ test('fleet/commands: `/fix` never makes a PR that only changes the App’s book
 
 test('fleet/commands: `/fix` leaves alone a repository with neither a `.github` nor a `package.json`', (t) => {
 	const { status, requests } = run(t, {
-		event: { issue: report, comment: comment('/dry-run fix ljharb') },
+		event: { issue: report, comment: comment('/dry-run fix ljharb/*') },
 		github: {
 			installations: [{ id: 1, account: { login: 'ljharb' } }],
 			installationRepos: { 1: [installedRepo('ljharb', 'logos'), installedRepo('ljharb', 'missing')] },

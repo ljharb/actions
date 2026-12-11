@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 import { getOctokit } from '@actions/github';
 import nock from 'nock';
 import test from 'tape';
@@ -90,15 +92,18 @@ function comments(first, bodies, login = bot) {
 }
 
 test('identify and replyMarker', (t) => {
-	t.deepEqual(identify(command('/fix LJHarb/QS rebase.yml, es-shims')), identify(command('/fix es-shims ljharb/qs Rebase.YML')), 'the same filters, in any order or case, are the same command');
-	t.notDeepEqual(identify(command('/fix ljharb')), identify(command('/fix ljharb es-shims')), 'different filters are a different command');
-	t.equal(identify(command('/dry-run merge ljharb')).verb, 'merge', 'with its verb');
-	t.equal(identify(command('/dry-run merge ljharb')).dryRun, true, 'and whether it’s a dry run');
+	t.deepEqual(identify(command('/fix LJHarb/QS rebase.yml, es-shims/*')), identify(command('/fix ES-Shims/* ljharb/qs Rebase.YML')), 'the same filters, in any order or case, are the same command');
+	t.notDeepEqual(identify(command('/fix ljharb/*')), identify(command('/fix ljharb/* es-shims/*')), 'different filters are a different command');
+	t.notDeepEqual(identify(command('/fix missing/*')), identify(command('/fix missing')), 'an account is never the same filter as a kind of discrepancy of the same name');
+	t.equal(identify(command('/fix ljharb/* missing')).digest, createHash('sha256').update('ljharb missing').digest('hex'), 'any other account is digested by its name alone, as before accounts were written `owner/*`, so a marked reply from then is still to the same command');
+	t.deepEqual(identify(command('/fix ljharb missing')), identify(command('/fix ljharb/* missing')), 'and a command from then, with a bare account, is read as the same command');
+	t.equal(identify(command('/dry-run merge ljharb/*')).verb, 'merge', 'with its verb');
+	t.equal(identify(command('/dry-run merge ljharb/*')).dryRun, true, 'and whether it’s a dry run');
 
 	const marker = replyMarker(command('/dry-run merge tape-testing/tape'));
 	t.match(marker, /^<!-- fleet:reply:dry-run:merge:[0-9a-f]{64} -->$/, 'a dry run’s marker says so, and has the verb, and a digest of the filters');
 	t.notOk(marker.includes('tape'), 'never naming a filter');
-	t.match(replyMarker(command('/fix ljharb')), /^<!-- fleet:reply:fix:[0-9a-f]{64} -->$/, 'a real run’s doesn’t');
+	t.match(replyMarker(command('/fix ljharb/*')), /^<!-- fleet:reply:fix:[0-9a-f]{64} -->$/, 'a real run’s doesn’t');
 	t.equal(replyMarker(command(`/fix ${Array.from({ length: 500 }, (_, i) => `owner/repository-${i}`).join(' ')}`)).length, marker.length - 'dry-run:merge'.length + 'fix'.length, 'and is as short however many filters there are');
 
 	t.equal(unmarked(`${marker}\nthe reply`), 'the reply', 'unmarked removes the marker');
@@ -110,19 +115,20 @@ test('identify and replyMarker', (t) => {
 
 test('repliedTo', (t) => {
 	t.deepEqual(repliedTo(newReply('/dry-run merge tape-testing/tape')[0]), { ...identify(command('/dry-run merge tape-testing/tape')), marked: true }, 'a marked reply, by its marker');
-	t.deepEqual(repliedTo(newReply('/fix ljharb', 2)[1]), { ...identify(command('/fix ljharb')), marked: true }, 'every part of one');
+	t.deepEqual(repliedTo(newReply('/fix ljharb/*', 2)[1]), { ...identify(command('/fix ljharb/*')), marked: true }, 'every part of one');
 
 	t.deepEqual(repliedTo(oldReply('/dry-run merge tape-testing/tape')[0]), { ...identify(command('/dry-run merge tape-testing/tape')), marked: false }, 'an unmarked dry run’s reply, by the command it quotes');
 	t.deepEqual(repliedTo(oldReply('/merge Tape-Testing/tape')[0]), { ...identify(command('/merge tape-testing/tape')), marked: false }, 'an unmarked `/merge`’s');
-	t.deepEqual(repliedTo(oldReply('/dry-run fix ljharb missing')[0]), { ...identify(command('/dry-run fix ljharb missing')), marked: false }, 'an unmarked `/dry-run fix`’s');
-	t.deepEqual(repliedTo(oldReply('/fix ljharb')[0]), { ...identify(command('/fix ljharb')), marked: false }, 'an unmarked `/fix`’s');
+	t.deepEqual(repliedTo(oldReply('/dry-run fix ljharb/* missing')[0]), { ...identify(command('/dry-run fix ljharb/* missing')), marked: false }, 'an unmarked `/dry-run fix`’s');
+	t.deepEqual(repliedTo(oldReply('/fix ljharb/*')[0]), { ...identify(command('/fix ljharb/*')), marked: false }, 'an unmarked `/fix`’s');
+	t.deepEqual(repliedTo(oldReply('/fix ljharb')[0]), { ...identify(command('/fix ljharb/*')), marked: false }, 'one quoting a bare account, from before accounts were written `owner/*`, is to the command with that account');
 
-	t.equal(repliedTo(oldReply('/fix ljharb', 2)[1]), null, 'an unmarked reply’s later part, on its own, isn’t known to be one');
+	t.equal(repliedTo(oldReply('/fix ljharb/*', 2)[1]), null, 'an unmarked reply’s later part, on its own, isn’t known to be one');
 	t.equal(repliedTo('/dry-run merge tape-testing/tape'), null, 'nor is the command itself');
 	t.equal(repliedTo('Unknown command: `/frob ljharb`. Nothing was done.'), null, 'nor a reply to an invalid command');
 	t.equal(repliedTo('Only people with write access to this repository can run fleet commands, so nothing was done.'), null, 'nor one to someone who can’t run them');
 	t.equal(repliedTo('The merge queue, as of [this run](https://example.com):'), null, 'nor the merge queue’s');
-	t.equal(repliedTo('`/fix ljharb` is what I ran (a dry run, so nothing'), null, 'nor one that only quotes a command');
+	t.equal(repliedTo('`/fix ljharb/*` is what I ran (a dry run, so nothing'), null, 'nor one that only quotes a command');
 	t.equal(repliedTo('`/frob ljharb` (a dry run, so nothing was changed):'), null, 'nor one quoting what isn’t a command');
 	t.equal(repliedTo('<!-- fleet:reply:frob:abc -->\nhi'), null, 'nor one with a marker that isn’t a reply’s');
 
@@ -130,14 +136,14 @@ test('repliedTo', (t) => {
 });
 
 test('supersedes', (t) => {
-	const dry = identify(command('/dry-run merge ljharb'));
-	const real = identify(command('/merge ljharb'));
+	const dry = identify(command('/dry-run merge ljharb/*'));
+	const real = identify(command('/merge ljharb/*'));
 	t.ok(supersedes(dry, dry), 'a dry run supersedes the same dry run');
 	t.ok(supersedes(real, dry), 'a real run supersedes a dry run of it');
 	t.ok(supersedes(real, real), 'a real run supersedes the same real run');
 	t.notOk(supersedes(dry, real), 'a dry run never supersedes a real run, which says what was done');
-	t.notOk(supersedes(identify(command('/dry-run fix ljharb')), dry), 'nor does another verb');
-	t.notOk(supersedes(identify(command('/dry-run merge ljharb es-shims')), dry), 'nor do other filters');
+	t.notOk(supersedes(identify(command('/dry-run fix ljharb/*')), dry), 'nor does another verb');
+	t.notOk(supersedes(identify(command('/dry-run merge ljharb/* es-shims/*')), dry), 'nor do other filters');
 	t.end();
 });
 
@@ -229,11 +235,13 @@ test('earlierReplies', (t) => {
 
 test('onlyAbout', (t) => {
 	t.ok(onlyAbout(command('/merge Tape-Testing/Tape'), 'tape-testing/tape'), 'a command naming only that repository');
-	t.ok(onlyAbout(command('/dry-run fix tape-testing/tape tape-testing rebase.yml drifted'), 'tape-testing/tape'), 'however else its filters narrow it, including by its own account');
+	t.ok(onlyAbout(command('/dry-run fix tape-testing/tape tape-testing/* rebase.yml drifted'), 'tape-testing/tape'), 'however else its filters narrow it, including by its own account');
 	t.notOk(onlyAbout(command('/merge tape-testing/tape ljharb/qs'), 'tape-testing/tape'), 'not one naming another repository too');
-	t.notOk(onlyAbout(command('/merge tape-testing/tape ljharb'), 'tape-testing/tape'), 'nor another account');
-	t.notOk(onlyAbout(command('/merge tape-testing/tape tape-testing ljharb'), 'tape-testing/tape'), 'even alongside its own');
-	t.notOk(onlyAbout(command('/merge tape-testing'), 'tape-testing/tape'), 'nor one naming only its account');
+	t.notOk(onlyAbout(command('/merge tape-testing/tape ljharb/*'), 'tape-testing/tape'), 'nor another account');
+	t.notOk(onlyAbout(command('/merge tape-testing/tape tape-testing/* ljharb/*'), 'tape-testing/tape'), 'even alongside its own');
+	t.notOk(onlyAbout(command('/merge tape-testing/*'), 'tape-testing/tape'), 'nor one naming only its account');
+	t.ok(onlyAbout(command('/merge tape-testing/tape tape-testing'), 'tape-testing/tape'), 'a command from before accounts were written `owner/*`, with its own account bare');
+	t.notOk(onlyAbout(command('/merge tape-testing/tape ljharb'), 'tape-testing/tape'), 'or with another’s');
 	t.notOk(onlyAbout(command('/merge ljharb/qs'), 'tape-testing/tape'), 'nor one about another repository');
 	t.end();
 });
@@ -575,9 +583,9 @@ test('aboutOnly: README drift report commands', (t) => {
 			comments(1, ['/fix owner/name links'], 'maintainer').concat(
 				comments(2, [readmeReply('/fix owner/name links', ['| `owner/name` | opened https://github.com/owner/name/pull/12 |'])]),
 				comments(3, ['/dry-run fix Owner/Name heading BADGES'], 'maintainer'),
-				comments(4, ['/fix owner/name links owner'], 'maintainer'),
-				comments(5, ['/fix owner/name links other'], 'maintainer'),
-				comments(6, ['/fix owner links'], 'maintainer'),
+				comments(4, ['/fix owner/name links owner/*'], 'maintainer'),
+				comments(5, ['/fix owner/name links other/*'], 'maintainer'),
+				comments(6, ['/fix owner/* links'], 'maintainer'),
 				comments(7, ['/merge owner/name'], 'maintainer'),
 			),
 			bot,
@@ -600,7 +608,7 @@ test('aboutEach: README drift report commands', (t) => {
 		comments(1, ['/fix owner/name links'], 'maintainer').concat(
 			comments(2, [readmeReply('/fix owner/name links', ['| `owner/name` | opened https://github.com/owner/name/pull/12 |'])]),
 			comments(3, ['/dry-run fix owner/other heading badges links'], 'maintainer'),
-			comments(4, ['/fix owner/third links other'], 'maintainer'),
+			comments(4, ['/fix owner/third links other/*'], 'maintainer'),
 		),
 		new Set([bot]),
 		'https://github.com',

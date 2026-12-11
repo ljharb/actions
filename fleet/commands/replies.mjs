@@ -6,7 +6,7 @@ import { failureDetails } from '../lib/app.mjs';
 import { legacyAuthor } from '../lib/issues.mjs';
 import { candidatePRs } from '../lib/merge.mjs';
 import { hideable, minimizeEach } from '../lib/said.mjs';
-import { isVerb, parseCommand } from './syntax.mjs';
+import { isKindName, isVerb, parseCommand } from './syntax.mjs';
 
 /** @import { Octokit } from '../lib/app.mjs' */
 /** @import { Sweeping } from '../lib/report.mjs' */
@@ -30,8 +30,9 @@ export function identify({
 	dryRun,
 	filters,
 }) {
+	// an account by its name alone, as before accounts were written `owner/*` (so a reply from then is still to the same command), unless it's also the name of a kind of discrepancy, which it's then told apart from
 	const tokens = Array.from(filters.repositories).concat(
-		Array.from(filters.accounts),
+		Array.from(filters.accounts, (account) => (isKindName(account) ? `${account}/*` : account)),
 		Array.from(filters.files),
 		Array.from(filters.categories),
 	).sort();

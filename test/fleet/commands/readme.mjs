@@ -317,7 +317,7 @@ test('fleet/commands: a comment on the README drift report’s issue is a comman
 	t.ok(matching(author.requests, 'POST', /^\/repos\/ljharb\/actions\/issues\/9\/comments$/).every((r) => r.authorization === issueToken), 'as the App’s bot');
 
 	['mallory', 'other-app[bot]'].forEach((login) => {
-		const { status, stdout, requests } = command(t, '/fix ljharb', { issue: { ...report, user: { login } } });
+		const { status, stdout, requests } = command(t, '/fix ljharb/*', { issue: { ...report, user: { login } } });
 		t.equal(status, 0, `opened by ${login}: exits successfully`);
 		t.match(stdout, notReport, `opened by ${login}: says it isn’t a report`);
 		t.deepEqual(requests.map((r) => `${r.method} ${r.path}`), ['GET /app'], `opened by ${login}: only reads the App, to compare its bot’s login`);
@@ -327,7 +327,7 @@ test('fleet/commands: a comment on the README drift report’s issue is a comman
 		['without either report’s marker', { ...report, body: 'some other issue' }],
 		['a PR with the marker', { ...report, pull_request: {} }], // eslint-disable-line camelcase
 	].forEach(([label, issue]) => {
-		const { status, stdout, requests } = command(t, '/fix ljharb', { issue: Object(issue) });
+		const { status, stdout, requests } = command(t, '/fix ljharb/*', { issue: Object(issue) });
 		t.equal(status, 0, `${label}: exits successfully`);
 		t.match(stdout, notReport, `${label}: says it isn’t a report`);
 		t.deepEqual(requests, [], `${label}: makes no request`);
@@ -343,10 +343,11 @@ test('fleet/commands: replies on the README drift report with its own legend to 
 		['/fix', '`/fix` needs at least one filter: every repository at once is too broad.'],
 		['/dry-run fix', '`/dry-run fix` needs at least one filter: every repository at once is too broad.'],
 		// a workflow file name, or a workflow kind of discrepancy, is only a filter on the workflow drift report
-		['/fix ljharb rebase.yml', '`rebase.yml` is a filter only on the workflow drift report’s issue, not this one.'],
-		['/dry-run fix ljharb missing drifted', '`missing`, `drifted` are filters only on the workflow drift report’s issue, not this one.'],
-		['/merge ljharb links', '`/merge` takes only repository (`owner/name`) and account (`owner`) filters, not `links`.'],
-		['/dry-run merge heading', '`/dry-run merge` takes only repository (`owner/name`) and account (`owner`) filters, not `heading`.'],
+		['/fix ljharb/* rebase.yml', '`rebase.yml` is a filter only on the workflow drift report’s issue, not this one.'],
+		['/dry-run fix ljharb/* missing drifted', '`missing`, `drifted` are filters only on the workflow drift report’s issue, not this one.'],
+		['/merge ljharb/* links', '`/merge` takes only repository (`owner/name`) and account (`owner/*`) filters, not `links`.'],
+		['/dry-run merge heading', '`/dry-run merge` takes only repository (`owner/name`) and account (`owner/*`) filters, not `heading`.'],
+		['/fix ljharb links', 'Unknown filter: `ljharb`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`filename`, `heading`, `badges`, or `links`). An account is written with `/*`: `ljharb/*`.'],
 	].forEach(([line, message]) => {
 		const { status, stdout, requests } = command(t, line);
 		t.equal(status, 0, `${line}: exits successfully`);
@@ -358,7 +359,7 @@ test('fleet/commands: replies on the README drift report with its own legend to 
 
 	const workflows = command(t, '/frob', { issue: workflowReport });
 	t.deepEqual(replies(workflows.requests), [`Unknown command: \`/frob\`. Nothing was done.\n\n${legend()}`], 'while the workflow report’s issue still gets its own');
-	const elsewhere = command(t, '/fix ljharb links', { issue: workflowReport });
+	const elsewhere = command(t, '/fix ljharb/* links', { issue: workflowReport });
 	t.equal(elsewhere.status, 0, 'a README drift report filter on the workflow report’s issue: exits successfully');
 	t.deepEqual(
 		replies(elsewhere.requests),
@@ -386,7 +387,7 @@ test('fleet/commands: `/dry-run fix` on the README drift report says what it wou
 		stdout,
 		requests,
 		summary,
-	} = command(t, '/dry-run fix ljharb', {
+	} = command(t, '/dry-run fix ljharb/*', {
 		github: githubFor(all),
 		commands: {
 			pulls: {
@@ -402,7 +403,7 @@ test('fleet/commands: `/dry-run fix` on the README drift report says what it wou
 
 	t.equal(status, 0, 'exits successfully');
 	const body = expectedReply(
-		'/dry-run fix ljharb',
+		'/dry-run fix ljharb/*',
 		[
 			'| `ljharb/existing` | would update https://github.com/ljharb/existing/pull/4: the link definitions they use |',
 			'| `ljharb/heading` | would create a PR: the heading |',
@@ -554,22 +555,22 @@ test('fleet/commands: a kind of discrepancy filters what `/fix` fixes on the REA
 	};
 	const remotes = remotesFor(t, all);
 
-	const dry = command(t, '/dry-run fix ljharb links', { github: githubFor(all) });
+	const dry = command(t, '/dry-run fix ljharb/* links', { github: githubFor(all) });
 	t.equal(dry.status, 0, 'a dry run exits successfully');
 	t.deepEqual(
 		replies(dry.requests),
-		[expectedReply('/dry-run fix ljharb links', ['| `ljharb/both` | would create a PR: the link definitions they use |'], { dryRun: true })],
+		[expectedReply('/dry-run fix ljharb/* links', ['| `ljharb/both` | would create a PR: the link definitions they use |'], { dryRun: true })],
 		'saying it would fix only the links, only where they’ve drifted',
 	);
 
 	const {
 		status,
 		requests,
-	} = command(t, '/fix ljharb LINKS', { github: githubFor(all), remotes });
+	} = command(t, '/fix ljharb/* LINKS', { github: githubFor(all), remotes });
 	t.equal(status, 0, 'exits successfully');
 	t.deepEqual(
 		replies(requests),
-		[expectedReply('/fix ljharb LINKS', [`| \`ljharb/both\` | created ${remotes.serverURL}/ljharb/both/pull/1 |`], { serverURL: remotes.serverURL })],
+		[expectedReply('/fix ljharb/* LINKS', [`| \`ljharb/both\` | created ${remotes.serverURL}/ljharb/both/pull/1 |`], { serverURL: remotes.serverURL })],
 		'fixing only the repository whose links have drifted, case-insensitively',
 	);
 	t.deepEqual(changes(requests), ['POST /repos/ljharb/both/pulls'], 'in one PR');
@@ -591,11 +592,11 @@ test('fleet/commands: on the README drift report, a kind of discrepancy without 
 	const {
 		status,
 		requests,
-	} = command(t, '/dry-run fix ljharb links', { github: githubFor(all) });
+	} = command(t, '/dry-run fix ljharb/* links', { github: githubFor(all) });
 	t.equal(status, 0, 'exits successfully');
 	t.deepEqual(
 		replies(requests),
-		[expectedReply('/dry-run fix ljharb links', ['| `ljharb/both` | would create a PR: the link definitions they use |'], { dryRun: true })],
+		[expectedReply('/dry-run fix ljharb/* links', ['| `ljharb/both` | would create a PR: the link definitions they use |'], { dryRun: true })],
 		'listing only the repository whose links have drifted',
 	);
 	t.deepEqual(
@@ -629,11 +630,11 @@ test('fleet/commands: on the README drift report, a repository that doesn’t pu
 		...specs(['defaulted'], 'heading'),
 		...specs(['optedin'], 'heading', { config: '{ "readme": true }' }),
 	};
-	const account = command(t, '/dry-run fix ljharb', { github: { ...githubFor(accountAll), accounts: { ljharb: { text: '{ "readme": false }' } } } });
+	const account = command(t, '/dry-run fix ljharb/*', { github: { ...githubFor(accountAll), accounts: { ljharb: { text: '{ "readme": false }' } } } });
 	t.equal(account.status, 0, 'exits successfully');
 	t.deepEqual(
 		replies(account.requests),
-		[expectedReply('/dry-run fix ljharb', ['| `ljharb/optedin` | would create a PR: the heading |'], { dryRun: true })],
+		[expectedReply('/dry-run fix ljharb/*', ['| `ljharb/optedin` | would create a PR: the heading |'], { dryRun: true })],
 		'an account’s `.github` repository’s `"readme": false` opts out each of its repositories that doesn’t opt back in',
 	);
 
@@ -661,11 +662,11 @@ test('fleet/commands: on the README drift report, a repository whose package isn
 		t.equal(remotes.tip(`ljharb/${n}`, `refs/heads/${readmeBranch}`), '', `ljharb/${n}: nothing is pushed`);
 	});
 
-	const dryRun = command(t, '/dry-run fix ljharb', { github: githubFor(all), npm });
+	const dryRun = command(t, '/dry-run fix ljharb/*', { github: githubFor(all), npm });
 	t.equal(dryRun.status, 0, 'exits successfully');
 	t.deepEqual(
 		replies(dryRun.requests),
-		[expectedReply('/dry-run fix ljharb', ['| `ljharb/heading` | would create a PR: the heading |'], { dryRun: true })],
+		[expectedReply('/dry-run fix ljharb/*', ['| `ljharb/heading` | would create a PR: the heading |'], { dryRun: true })],
 		'an account’s fix leaves them out too',
 	);
 
@@ -691,7 +692,7 @@ test('fleet/commands: on the README drift report, a private repository’s outco
 		stderr,
 		requests,
 		summary,
-	} = command(t, '/fix ljharb', { github: githubFor(withBroken), remotes });
+	} = command(t, '/fix ljharb/*', { github: githubFor(withBroken), remotes });
 
 	t.equal(status, 0, 'exits successfully, though private repositories failed');
 	t.deepEqual(stdout.split('\n').filter((l) => (/^::(?:warning|error|notice)/).test(l)), [], 'warning about none of them');
@@ -729,7 +730,7 @@ test('fleet/commands: on the README drift report, `/fix` leaves a README it can�
 		...specs(['symlinked'], 'heading', { readmeMode: 0o120000 }),
 	};
 	const remotes = remotesFor(t, all);
-	const line = '/fix ljharb';
+	const line = '/fix ljharb/*';
 	const {
 		status,
 		stdout,
@@ -954,7 +955,7 @@ test('fleet/commands: on the README drift report, `/fix` fails a repository whos
 		// `ljharb/gone` is installed, but its state can't be read
 		installationRepos: { 1: ['gone'].concat(Object.keys(all).sort()).map((n) => installedRepo('ljharb', n)) },
 	};
-	const line = '/fix ljharb';
+	const line = '/fix ljharb/*';
 
 	const {
 		status,
@@ -992,7 +993,7 @@ test('fleet/commands: on the README drift report, `/fix` fails a repository whos
 		...specs(['heading'], 'heading'),
 	};
 	const remotes = remotesFor(t, all);
-	const line = '/fix ljharb';
+	const line = '/fix ljharb/*';
 	const { status, stdout, requests } = command(t, line, {
 		github: githubFor(all),
 		remotes,
@@ -1066,11 +1067,11 @@ test('fleet/commands: on the README drift report, `/fix` renames a README npm re
 		...specs(['several'], 'clean', { readmeName: 'readme.md', others: { 'README.markdown': 'another\n' } }),
 	};
 
-	const dry = command(t, '/dry-run fix ljharb', { github: githubFor(all) });
+	const dry = command(t, '/dry-run fix ljharb/*', { github: githubFor(all) });
 	t.equal(dry.status, 0, 'a dry run exits successfully');
 	t.deepEqual(
 		replies(dry.requests),
-		[expectedReply('/dry-run fix ljharb', [
+		[expectedReply('/dry-run fix ljharb/*', [
 			'| `ljharb/lower` | would create a PR: renaming `readme.md` to `README.md` |',
 			'| `ljharb/markdown` | would create a PR: renaming `README.markdown` to `README.md`, the heading |',
 			'| `ljharb/several` | nothing to fix<br>left as it is: several files npm could take as its README: `README.markdown`, `readme.md` |',
@@ -1079,7 +1080,7 @@ test('fleet/commands: on the README drift report, `/fix` renames a README npm re
 	);
 
 	const remotes = remotesFor(t, all);
-	const line = '/fix ljharb';
+	const line = '/fix ljharb/*';
 	const {
 		status,
 		stdout,
@@ -1175,7 +1176,7 @@ test('fleet/commands: on the README drift report, `/fix` that only renames a REA
 		...specs(['mixed'], 'clean', { readmeName: 'readme.markdown', readme: mixed(canonical('mixed', 'ljharb/mixed')) }),
 	};
 	const remotes = remotesFor(t, all);
-	const { status, requests } = command(t, '/fix ljharb', { github: githubFor(all), remotes });
+	const { status, requests } = command(t, '/fix ljharb/*', { github: githubFor(all), remotes });
 	t.equal(status, 0, 'exits successfully');
 	t.deepEqual(changes(requests), ['POST /repos/ljharb/dotcom/pulls', 'POST /repos/ljharb/mixed/pulls'], 'opening a PR in each');
 
@@ -1236,12 +1237,12 @@ test('fleet/commands: `/merge` on each report merges only the PRs from that repo
 	};
 	const what = 'from each repository’s `fleet/readme` PRs by the App’s bot';
 
-	const dry = command(t, '/dry-run merge ljharb', { github: githubFor(all), merge });
+	const dry = command(t, '/dry-run merge ljharb/*', { github: githubFor(all), merge });
 	t.equal(dry.status, 0, 'a dry run exits successfully');
 	t.deepEqual(
 		replies(dry.requests),
 		[[
-			'`/dry-run merge ljharb` (a dry run, so nothing was changed or queued; see [the run](https://github.com/ljharb/actions/actions/runs/42)):',
+			'`/dry-run merge ljharb/*` (a dry run, so nothing was changed or queued; see [the run](https://github.com/ljharb/actions/actions/runs/42)):',
 			'',
 			'| Repository | Outcome |',
 			'| --- | --- |',
@@ -1259,7 +1260,7 @@ test('fleet/commands: `/merge` on each report merges only the PRs from that repo
 	const {
 		status,
 		requests,
-	} = command(t, '/merge ljharb', { github: githubFor(all), merge });
+	} = command(t, '/merge ljharb/*', { github: githubFor(all), merge });
 	t.equal(status, 0, 'exits successfully');
 	t.deepEqual(
 		refUpdates(requests),
@@ -1273,7 +1274,7 @@ test('fleet/commands: `/merge` on each report merges only the PRs from that repo
 	t.deepEqual(
 		replies(requests),
 		[[
-			`\`/merge ljharb\` (${what}; see [the run](https://github.com/ljharb/actions/actions/runs/42)):`,
+			`\`/merge ljharb/*\` (${what}; see [the run](https://github.com/ljharb/actions/actions/runs/42)):`,
 			'',
 			'| Repository | Outcome |',
 			'| --- | --- |',

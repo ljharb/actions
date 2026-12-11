@@ -86,10 +86,11 @@ const prs = {
 
 test('fleet/commands: `/merge` rejects filters it can’t use, and anything unknown', (t) => {
 	[
-		['/merge ljharb rebase.yml', '`/merge` takes only repository (`owner/name`) and account (`owner`) filters, not `rebase.yml`.'],
-		['/dry-run merge missing', '`/dry-run merge` takes only repository (`owner/name`) and account (`owner`) filters, not `missing`.'],
+		['/merge ljharb/* rebase.yml', '`/merge` takes only repository (`owner/name`) and account (`owner/*`) filters, not `rebase.yml`.'],
+		['/dry-run merge missing', '`/dry-run merge` takes only repository (`owner/name`) and account (`owner/*`) filters, not `missing`.'],
 		['/merge', '`/merge` needs at least one filter: every repository at once is too broad.'],
-		['/merge @x', 'Unknown filter: `@x`.'],
+		['/merge @x', 'Unknown filter: `@x`. Each filter of `/merge` here is a repository (`owner/name`) or an account (`owner/*`).'],
+		['/merge ljharb', 'Unknown filter: `ljharb`. Each filter of `/merge` here is a repository (`owner/name`) or an account (`owner/*`). An account is written with `/*`: `ljharb/*`.'],
 	].forEach(([line, message]) => {
 		const { status, requests } = command(t, line);
 		t.equal(status, 0, `${line}: exits successfully`);
@@ -106,7 +107,7 @@ test('fleet/commands: `/dry-run merge`', (t) => {
 		stdout,
 		requests,
 		summary,
-	} = command(t, '/dry-run merge ljharb', {
+	} = command(t, '/dry-run merge ljharb/*', {
 		github: github(['a', 'archived', 'b', 'c', 'none'], ['secret']),
 		merge: {
 			openPulls: {
@@ -127,7 +128,7 @@ test('fleet/commands: `/dry-run merge`', (t) => {
 	});
 	t.equal(status, 0, 'exits successfully');
 	const body = expectedReply(
-		'/dry-run merge ljharb',
+		'/dry-run merge ljharb/*',
 		[
 			`| \`ljharb/a\` | would merge ${url(1)}<br>would queue ${url(2)}: its checks haven’t all finished, so it would be merged once they pass |`,
 			'| `ljharb/b` | would not merge https://github.com/ljharb/b/pull/1: its checks failed (see below) |',
@@ -296,8 +297,8 @@ test('fleet/commands: `/merge` that resolves everything at once swaps its 👀',
 	t.equal(writtenQueue(merged.requests), undefined, 'with nothing to change in the queue, it isn’t written');
 	t.equal(matching(merged.requests, 'GET', /^\/repos\/ljharb\/actions\/actions\/variables\/FLEET_MERGE_QUEUE$/).length, 1, 'though it’s read');
 
-	const nothing = command(t, '/merge ljharb');
-	t.deepEqual(replies(nothing.requests), [expectedReply('/merge ljharb', [], false)], 'nothing to merge');
+	const nothing = command(t, '/merge ljharb/*');
+	t.deepEqual(replies(nothing.requests), [expectedReply('/merge ljharb/*', [], false)], 'nothing to merge');
 	t.deepEqual(reactions(nothing.requests), ['+eyes', '+rocket', '-501'], 'is 🚀 too');
 
 	const failed = command(t, '/merge ljharb/a', { merge: { openPulls: { 'ljharb/a': [pr('ljharb/a', 1, fixBranch)] }, ci: { 'a-1': failing } } });
@@ -308,7 +309,7 @@ test('fleet/commands: `/merge` that resolves everything at once swaps its 👀',
 	t.deepEqual(reactions(behind.requests), ['+eyes', '+confused', '-501'], 'as is needing updating');
 	t.equal(writtenQueue(behind.requests), undefined, 'which is never queued');
 
-	const privatePending = command(t, '/merge ljharb', {
+	const privatePending = command(t, '/merge ljharb/*', {
 		github: github([], ['secret']),
 		merge: { openPulls: { 'ljharb/secret': [pr('ljharb/secret', 1, fixBranch)] }, ci: { 'secret-1': pending } },
 	});
@@ -327,7 +328,7 @@ test('fleet/commands: `/merge` replaces a PR’s older queue entry, finishing th
 		{ ...entry('ljharb/z', 2, { commentId: 44, isPrivate: true }), queuedAt: '2026-01-01T00:00:00.000Z' },
 		{ ...entry('ljharb/secret', 1, { commentId: 33, isPrivate: true }), queuedAt: '2026-01-01T00:00:00.000Z' },
 	];
-	const { status, requests } = command(t, '/merge ljharb', {
+	const { status, requests } = command(t, '/merge ljharb/*', {
 		github: github(['a', 'z'], ['secret']),
 		merge: {
 			queue: JSON.stringify(older),
@@ -372,7 +373,7 @@ test('fleet/commands: `/merge` never lets the queue outgrow its variable', (t) =
 	const size = Buffer.byteLength(JSON.stringify(filler)) + 1;
 	// so full that one more entry doesn't fit
 	const queue = Array.from({ length: Math.floor((maxQueueBytes - 200) / size) }, (_, i) => ({ ...filler, number: 1000 + i }));
-	const { status, requests } = command(t, '/merge ljharb', {
+	const { status, requests } = command(t, '/merge ljharb/*', {
 		github: github(['a'], ['secret']),
 		merge: {
 			queue: JSON.stringify(queue),
@@ -381,7 +382,7 @@ test('fleet/commands: `/merge` never lets the queue outgrow its variable', (t) =
 		},
 	});
 	t.equal(status, 0, 'exits successfully');
-	t.deepEqual(replies(requests), [expectedReply('/merge ljharb', [`| \`ljharb/a\` | not queued ${url(2)}: the merge queue is full; run \`/merge\` again once it has room |`], false)], 'a PR that doesn’t fit isn’t queued, and says why; a private one is never mentioned');
+	t.deepEqual(replies(requests), [expectedReply('/merge ljharb/*', [`| \`ljharb/a\` | not queued ${url(2)}: the merge queue is full; run \`/merge\` again once it has room |`], false)], 'a PR that doesn’t fit isn’t queued, and says why; a private one is never mentioned');
 	t.equal(writtenQueue(requests), undefined, 'the queue is left as it was');
 	t.deepEqual(reactions(requests), ['+eyes', '+confused', '-501'], 'and the command is 😕');
 	t.end();
@@ -396,7 +397,7 @@ test('fleet/commands: `/merge` queues what fits, and its queued PRs remember tha
 	// one filler whose name leaves room for the first PR, but not for both
 	const room = first + 1 + Math.floor(second / 2);
 	filler.repository = 'x'.repeat(maxQueueBytes - room - Buffer.byteLength(JSON.stringify([filler])));
-	const { requests } = command(t, '/merge ljharb', {
+	const { requests } = command(t, '/merge ljharb/*', {
 		github: github(['a', 'b']),
 		merge: {
 			queue: JSON.stringify([filler]),
@@ -407,7 +408,7 @@ test('fleet/commands: `/merge` queues what fits, and its queued PRs remember tha
 	t.deepEqual(
 		replies(requests),
 		[expectedReply(
-			'/merge ljharb',
+			'/merge ljharb/*',
 			[
 				`| \`ljharb/a\` | queued ${url(2)}: ${queuedText} |`,
 				'| `ljharb/b` | not queued https://github.com/ljharb/b/pull/1: the merge queue is full; run `/merge` again once it has room |',
@@ -428,7 +429,7 @@ test('fleet/commands: `/merge` without the Variables permission fails, naming it
 	const cases = [['something to queue', { 'ljharb/a': [pr('ljharb/a', 2, relockBranch)] }], ['nothing to queue', {}]];
 	cases.forEach(([label, openPulls]) => {
 		const { status, stdout, requests } = runScript(t, script, {
-			event: { issue: report, comment: comment('/merge ljharb') },
+			event: { issue: report, comment: comment('/merge ljharb/*') },
 			github: { ...github(['a']), deniedPermissions: ['actions_variables'] },
 			merge: { openPulls, ci: { 'a-2': pending } },
 		});
@@ -436,7 +437,7 @@ test('fleet/commands: `/merge` without the Variables permission fails, naming it
 		t.ok(stdout.split('\n').includes('::error::the fleet GitHub App could not get a token to read and write Actions variables in `ljharb/actions` (HTTP 422): the App needs the “Variables: Read and write” repository permission, for the merge queue (the `FLEET_MERGE_QUEUE` variable), and must be installed on `ljharb/actions`. After that permission is added to the App, its installation on `ljharb` must approve it (from the account’s settings, under “Applications”, or from GitHub’s email about it) before the App can use it.'), `${label}: naming the permission`);
 		t.deepEqual(reactions(requests), ['+eyes', '+confused', '-501'], `${label}: 😕`);
 		if (label === 'something to queue') {
-			t.deepEqual(replies(requests), [expectedReply('/merge ljharb', [`| \`ljharb/a\` | not queued ${url(2)}: the merge queue could not be written |`], false)], `${label}: the reply says it wasn’t queued`);
+			t.deepEqual(replies(requests), [expectedReply('/merge ljharb/*', [`| \`ljharb/a\` | not queued ${url(2)}: the merge queue could not be written |`], false)], `${label}: the reply says it wasn’t queued`);
 		}
 	});
 	t.end();
@@ -463,11 +464,11 @@ test('fleet/commands: `/merge` in a repository it can’t read, or without the p
 	t.match(denied.stdout, /^::error::2 repositories could not be merged$/m, 'counting both');
 
 	const privateDenied = runScript(t, script, {
-		event: { issue: report, comment: comment('/merge ljharb') },
+		event: { issue: report, comment: comment('/merge ljharb/*') },
 		github: { ...github([], ['secret']), deniedPermissions: ['checks'] },
 	});
 	t.equal(privateDenied.status, 0, 'a private repository’s failure never fails the run');
-	t.deepEqual(replies(privateDenied.requests), [expectedReply('/merge ljharb', [], false)], 'nor shows');
+	t.deepEqual(replies(privateDenied.requests), [expectedReply('/merge ljharb/*', [], false)], 'nor shows');
 	t.deepEqual(annotations(privateDenied.stdout), [], 'anywhere');
 	t.end();
 });
@@ -486,7 +487,7 @@ test('fleet/commands: `/merge` notes failures that `continue-on-error` hides, wh
 	};
 	const note = '; optional jobs failed, which doesn’t block merging (see below)';
 	const hiddenDetails = expectedDetails('ljharb/a', 1, 'optional', [['tests / non-latest - 0.9', 'Process completed with exit code 1.']]);
-	const dryRun = command(t, '/dry-run merge ljharb', {
+	const dryRun = command(t, '/dry-run merge ljharb/*', {
 		merge: {
 			openPulls: { 'ljharb/a': [pr('ljharb/a', 1, fixBranch), pr('ljharb/a', 2, relockBranch), pr('ljharb/a', 3, fixBranch)] },
 			ci: {
@@ -502,7 +503,7 @@ test('fleet/commands: `/merge` notes failures that `continue-on-error` hides, wh
 	t.deepEqual(
 		replies(dryRun.requests),
 		[expectedReply(
-			'/dry-run merge ljharb',
+			'/dry-run merge ljharb/*',
 			[
 				`| \`ljharb/a\` | would merge ${url(1)}${note}<br>would queue ${url(2)}: its checks haven’t all finished, so it would be merged once they pass<br>would not merge ${url(3)}: its checks failed (see below)${note} |`,
 			],
@@ -723,7 +724,7 @@ test('fleet/commands: `/merge` hides, as resolved, what’s only about a reposit
 	/** @type {(requests: Recorded[]) => [string, string][]} */
 	const hidden = (requests) => matching(requests, 'POST', /^\/graphql$/).filter((r) => r.body.variables.classifier).map((r) => [r.body.variables.id, r.body.variables.classifier]);
 
-	const all = merging('/merge ljharb');
+	const all = merging('/merge ljharb/*');
 	t.equal(all.status, 0, 'exits successfully');
 	t.deepEqual(refUpdates(all.requests).map((u) => u.split(' ')[0]), ['/repos/ljharb/a/git/refs/heads%2Fmain', '/repos/ljharb/b/git/refs/heads%2Fmain', '/repos/ljharb/secret/git/refs/heads%2Fmain'], 'merging what’s ready');
 	t.deepEqual(

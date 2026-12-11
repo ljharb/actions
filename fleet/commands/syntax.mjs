@@ -66,9 +66,12 @@ const reportNames = {
 };
 // GitHub's rules for a login: alphanumerics and single hyphens, neither leading nor trailing, at most 39 characters
 const login = '[a-z\\d](?:[a-z\\d]|-(?=[a-z\\d])){0,38}';
-const accountPattern = new RegExp(`^${login}$`, 'i');
+const loginPattern = new RegExp(`^${login}$`, 'i');
+// an account is written `owner/*`, so that a bare word is never one: it's only ever a kind of discrepancy, or a workflow file name
+const accountPattern = new RegExp(`^(?<owner>${login})/\\*$`, 'i');
 const repositoryPattern = new RegExp(`^${login}/[\\w.-]+$`, 'i');
 const workflowPattern = /^[\w.-]+\.ya?ml$/i;
+const or = new Intl.ListFormat('en', { type: 'disjunction' });
 
 /**
  * Some of the comment's own text, whole, as inert Markdown; a reply too long for one comment is split across several.
@@ -92,7 +95,7 @@ export function reportBranches(branch) {
 }
 
 /**
- * The filters each report's commands take; `any` is every report's at once, for reading a command on an issue without knowing which report it's on (their kinds of discrepancy never overlap), which is only ever for telling which repositories it's about, and which command it is (see `identify` in `./replies.mjs`, which doesn't tell a filter's kind apart).
+ * The filters each report's commands take; `any` is every report's at once, for reading a command on an issue without knowing which report it's on (their kinds of discrepancy never overlap), which is only ever for telling which repositories it's about, and which command it is (see `identify` in `./replies.mjs`, which doesn't tell a filter's kind apart), so it also reads a bare login as the account it was before accounts were written `owner/*`.
  * @type {Record<Report | 'any', { categories: readonly AnyCategory[], files: boolean }>}
  */
 const grammars = {
@@ -112,6 +115,42 @@ function isCategory(grammar, token) {
 	return grammars[grammar].categories.some((category) => category === token);
 }
 
+/**
+ * Whether `token` (lowercased) names a kind of discrepancy on any report's issue.
+ * @type {(token: string) => boolean}
+ */
+export function isKindName(token) {
+	return isCategory('any', token);
+}
+
+/**
+ * What each filter of `name` (a command, with `verb`) can be on `grammar`'s issue: said when one is none of those, so it can be corrected.
+ * @type {(grammar: Report | 'any', verb: Verb, name: string) => string}
+ */
+function accepted(grammar, verb, name) {
+	const { categories, files } = grammars[grammar];
+	/** @type {string[]} */
+	const kinds = [
+		'a repository (`owner/name`)',
+		'an account (`owner/*`)',
+	];
+	return `Each filter of ${code(name)} here is ${or.format(verb === 'merge' ? kinds : kinds.concat(
+		files ? ['a workflow file name (`*.yml` or `*.yaml`)'] : [],
+		`a kind of discrepancy (${or.format(categories.map(code))})`,
+	))}.`;
+}
+
+/**
+ * The reply to `unknown` filters (as typed) of `name` (a command, with `verb`) on `grammar`'s issue: what each can be instead, and, since a word alone is never an account, how to write as one each that could be a login.
+ * @type {(unknown: string[], grammar: Report | 'any', verb: Verb, name: string) => string}
+ */
+// eslint-disable-next-line max-params
+function unknownFilters(unknown, grammar, verb, name) {
+	const logins = unknown.filter((raw) => loginPattern.test(raw));
+	const hint = logins.length > 0 ? ` An account is written with \`/*\`: ${logins.map((raw) => quote(`${raw}/*`)).join(', ')}.` : '';
+	return `Unknown ${unknown.length === 1 ? 'filter' : 'filters'}: ${unknown.map(quote).join(', ')}. ${accepted(grammar, verb, name)}${hint}`;
+}
+
 /** @type {(word: string | undefined) => word is Verb} */
 export function isVerb(word) {
 	return word === 'fix' || word === 'merge';
@@ -127,11 +166,11 @@ export function legend({ heading = true, report = 'workflows' } = {}) {
 			'- `/fix <filters>`: in each repository this report covers that matches, change its default branch’s classic protection, through GitHub’s API (with no PR), to match the fleet’s consensus (and what its account’s defaults pin), and to require the checks the workflow templates run; everything else about it (eg, who can push, and the other checks it requires) is kept as it is.',
 			'- `/dry-run fix <filters>`: reply with what `/fix` would change, without changing anything.',
 			'',
-			'At least one filter is required. Each is, case-insensitively, a repository (`owner/name`), an account (`owner`), or a kind of discrepancy (`unprotected`, `settings`, or `checks`). Only the kinds of discrepancy given (any one of them) are fixed, in the repositories that match. There’s no `/merge`, since there are no PRs. For example:',
+			'At least one filter is required. Each is, case-insensitively, a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`unprotected`, `settings`, or `checks`). Only the kinds of discrepancy given (any one of them) are fixed, in the repositories that match. There’s no `/merge`, since there are no PRs. For example:',
 			'',
-			'- `/dry-run fix owner`: what fixing everything in `owner`’s repositories would do',
+			'- `/dry-run fix owner/*`: what fixing everything in `owner`’s repositories would do',
 			'- `/fix owner/name checks`: add only the missing required checks, in only `owner/name`',
-			'- `/fix owner other-owner unprotected`: protect the unprotected default branches of `owner`’s and `other-owner`’s repositories',
+			'- `/fix owner/* other-owner/* unprotected`: protect the unprotected default branches of `owner`’s and `other-owner`’s repositories',
 			'',
 			'Only people with write access to this repository can run them.',
 		].join('\n');
@@ -146,12 +185,12 @@ export function legend({ heading = true, report = 'workflows' } = {}) {
 			`- \`/merge <filters>\`: in each repository the App is installed on that matches, fast-forward the default branch to each open PR the App’s bot opened from its \`${readmeBranch}\` branch, once every check on it has passed (or been skipped); one whose checks haven’t finished yet is queued, and merged once they pass.`,
 			'- `/dry-run merge <filters>`: reply with what `/merge` would do, without changing or queueing anything.',
 			'',
-			'At least one filter is required. Each is, case-insensitively, a repository (`owner/name`), an account (`owner`), or a kind of discrepancy (`filename`, `heading`, `badges`, or `links`); `/merge` takes only repositories and accounts. Only the kinds of discrepancy given (any one of them) are fixed, in the repositories that match. For example:',
+			'At least one filter is required. Each is, case-insensitively, a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`filename`, `heading`, `badges`, or `links`); `/merge` takes only repositories and accounts. Only the kinds of discrepancy given (any one of them) are fixed, in the repositories that match. For example:',
 			'',
-			'- `/dry-run fix owner`: what fixing everything in `owner`’s repositories would do',
+			'- `/dry-run fix owner/*`: what fixing everything in `owner`’s repositories would do',
 			'- `/fix owner/name links`: fix only the link definitions, in only `owner/name`',
-			'- `/fix owner other-owner badges links`: fix the badges, and the definitions they use, in `owner`’s and `other-owner`’s repositories',
-			'- `/merge owner/name other-owner`: merge the bot’s README PRs in `owner/name` and in `other-owner`’s repositories',
+			'- `/fix owner/* other-owner/* badges links`: fix the badges, and the definitions they use, in `owner`’s and `other-owner`’s repositories',
+			'- `/merge owner/name other-owner/*`: merge the bot’s README PRs in `owner/name` and in `other-owner`’s repositories',
 			'',
 			'Only people with write access to this repository can run them.',
 		].join('\n');
@@ -165,12 +204,12 @@ export function legend({ heading = true, report = 'workflows' } = {}) {
 		`- \`/merge <filters>\`: in each repository this report covers that matches, fast-forward the default branch to each open PR the App’s bot opened from its \`${fixBranch}\` or \`${relockBranch}\` branch, once every check on it has passed (or been skipped); one whose checks haven’t finished yet is queued, and merged once they pass.`,
 		'- `/dry-run merge <filters>`: reply with what `/merge` would do, without changing or queueing anything.',
 		'',
-		'At least one filter is required. Each is, case-insensitively, a repository (`owner/name`), an account (`owner`), a workflow file name (`*.yml` or `*.yaml`), or a kind of discrepancy (`missing`, `drifted`, or `unexpected`); `/merge` takes only repositories and accounts. Only files that match every kind of filter given (any one filter of each kind) are fixed. For example:',
+		'At least one filter is required. Each is, case-insensitively, a repository (`owner/name`), an account (`owner/*`), a workflow file name (`*.yml` or `*.yaml`), or a kind of discrepancy (`missing`, `drifted`, or `unexpected`); `/merge` takes only repositories and accounts. Only files that match every kind of filter given (any one filter of each kind) are fixed. For example:',
 		'',
-		'- `/dry-run fix owner`: what fixing everything in `owner`’s repositories would do',
+		'- `/dry-run fix owner/*`: what fixing everything in `owner`’s repositories would do',
 		'- `/fix owner/name rebase.yml`: fix only `rebase.yml`, in only `owner/name`',
-		'- `/fix owner other-owner missing`: add the missing files to `owner`’s and `other-owner`’s repositories',
-		'- `/merge owner/name other-owner`: merge the bot’s PRs in `owner/name` and in `other-owner`’s repositories',
+		'- `/fix owner/* other-owner/* missing`: add the missing files to `owner`’s and `other-owner`’s repositories',
+		'- `/merge owner/name other-owner/*`: merge the bot’s PRs in `owner/name` and in `other-owner`’s repositories',
 		'',
 		'Only people with write access to this repository can run them.',
 	].join('\n');
@@ -215,24 +254,26 @@ export function parseCommand(body, grammar = 'workflows') {
 	const elsewhere = [];
 	tokens.forEach((raw) => {
 		const token = raw.toLowerCase();
-		// a category can't also be an account, since accounts named like one can still be matched by their repositories
+		const account = accountPattern.exec(token)?.groups?.owner;
 		if (isCategory(grammar, token)) {
 			filters.categories.add(token);
 		} else if (grammars[grammar].files && workflowPattern.test(token)) {
 			filters.files.add(token);
+		} else if (account) {
+			filters.accounts.add(account);
+		} else if (grammar === 'any' && loginPattern.test(token)) {
+			// a command from before accounts were written `owner/*` (the bot never ran one like it since) is read as it was then, so that its replies are still found
+			filters.accounts.add(token);
 		} else if (repositoryPattern.test(token)) {
 			filters.repositories.add(token);
 		} else if (isCategory('any', token) || workflowPattern.test(token)) {
-			// another report's filter, which never means an account here, as it doesn't there
 			elsewhere.push(raw);
-		} else if (accountPattern.test(token)) {
-			filters.accounts.add(token);
 		} else {
 			unknown.push(raw);
 		}
 	});
 	if (unknown.length > 0) {
-		return { type: 'error', message: `Unknown ${unknown.length === 1 ? 'filter' : 'filters'}: ${unknown.map(quote).join(', ')}.` };
+		return { type: 'error', message: unknownFilters(unknown, grammar, verb, name) };
 	}
 	if (elsewhere.length > 0) {
 		// by the report each is a filter of, in the order they're first given: a workflow file name is only ever the workflow drift report's
@@ -248,7 +289,7 @@ export function parseCommand(body, grammar = 'workflows') {
 	// a PR is merged whole, so there's nothing for a file or a kind of discrepancy to narrow
 	const unsupported = verb === 'merge' ? [...filters.files, ...filters.categories] : [];
 	if (unsupported.length > 0) {
-		return { type: 'error', message: `${code(name)} takes only repository (\`owner/name\`) and account (\`owner\`) filters, not ${unsupported.map(quote).join(', ')}.` };
+		return { type: 'error', message: `${code(name)} takes only repository (\`owner/name\`) and account (\`owner/*\`) filters, not ${unsupported.map(quote).join(', ')}.` };
 	}
 	return {
 		type: verb, dryRun, line, filters,
