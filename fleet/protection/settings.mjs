@@ -17,8 +17,8 @@
 // what an account's defaults pin, instead of the fleet's consensus
 /** @typedef {Values & { protected?: true }} Pins */
 /**
- * What a repository's protection should be: protected or not (`null` when nothing says), and each setting there's a consensus on, or that's pinned (`pinned`).
- * @typedef {{ protected: boolean | null, values: Values, pinned: Set<Field | 'protected'> }} Goal
+ * What a repository's protection should be: protected or not (`null` when nothing says), and each setting there's a consensus on, or that's pinned (`pinned`); and what protecting a branch that isn't protected sets each setting that's left as it is on one that is (see `goalOf`) to (`initial`, none when not given).
+ * @typedef {{ protected: boolean | null, values: Values, pinned: Set<Field | 'protected'>, initial?: Values }} Goal
  */
 /** @typedef {{ field: Field, actual: Value | undefined, expected: Value, pinned: boolean }} Change */
 /**
@@ -90,6 +90,15 @@ export const categories = Object.freeze([
 	'settings',
 	'checks',
 	...fields,
+]);
+
+/**
+ * The settings that, on a repository with several maintainers, are never a discrepancy unless they're pinned, each with its `safe` value: an admin can't bypass the protection the others rely on, and nobody can force-push over their work. Neither is ever changed there on a branch that's protected either: the `safe` value isn't drift, whatever the consensus, and the other is only a warning. Protecting a branch that isn't sets each to its `safe` value, since there's nothing there yet to leave as it is.
+ * @type {readonly { field: Flag, safe: boolean }[]}
+ */
+export const guarded = Object.freeze([
+	{ field: 'enforce_admins', safe: true },
+	{ field: 'allow_force_pushes', safe: false },
 ]);
 
 // other names a filter can give a kind of discrepancy: `protected` asks for what `unprotected` fixes, as the consensus table names it
@@ -238,10 +247,10 @@ export function consensus(all, atLeast = minimum) {
 }
 
 /**
- * What a repository's protection should be: the fleet's consensus (see `consensus`), with what its account's defaults pin (`pins`) instead.
- * @type {(agreed: Consensus, pins: Pins) => Goal}
+ * What a repository's protection should be: the fleet's consensus (see `consensus`), with what its account's defaults pin (`pins`) instead; each of `held` (see `guarded`) that isn't pinned is left as it is, whatever the consensus, on a branch that's protected, and set to its safe value on one that isn't, by protecting it.
+ * @type {(agreed: Consensus, pins: Pins, held?: ReadonlySet<Field>) => Goal}
  */
-export function goalOf(agreed, pins) {
+export function goalOf(agreed, pins, held = new Set()) {
 	/** @type {Values} */
 	const values = {};
 	/** @type {Set<Field | 'protected'>} */
@@ -252,17 +261,25 @@ export function goalOf(agreed, pins) {
 		if (pin !== undefined) {
 			values[field] = pin;
 			pinned.add(field);
-		} else if (isAgreed && value !== null) {
+		} else if (isAgreed && value !== null && !held.has(field)) {
 			values[field] = value;
 		}
 	});
 	if (pins.protected) {
 		pinned.add('protected');
 	}
+	/** @type {Values} */
+	const initial = {};
+	guarded.forEach(({ field, safe }) => {
+		if (held.has(field) && pins[field] === undefined) {
+			initial[field] = safe;
+		}
+	});
 	return {
 		protected: pins.protected ?? (agreed.protected.agreed ? agreed.protected.value === true : null),
 		values,
 		pinned,
+		initial,
 	};
 }
 
@@ -327,7 +344,7 @@ function applied(current, goal, expected, fixing) {
 
 /**
  * How `current` (`null` when it's unprotected) differs from what `goal` and `expected` (the names of the checks it should require) say it should be, and what fixing that, but only the kinds of discrepancy in `fixing`, leaves (see `applied`).
- * An unprotected branch is a discrepancy only when it should be protected: then fixing it protects it with everything the fleet expects, and its settings and checks are what that sets.
+ * An unprotected branch is a discrepancy only when it should be protected: then fixing it protects it with everything the fleet expects, and what `goal` sets initially, and its settings and checks are what that sets.
  * @type {(current: Settings | null, goal: Goal, expected: string[], fixing?: ReadonlySet<Category>) => Plan}
  */
 // eslint-disable-next-line max-params
@@ -341,7 +358,7 @@ export function plan(current, goal, expected, fixing = new Set(categories)) {
 				next: null,
 			};
 		}
-		const created = applied(unprotected(), goal, expected, new Set(categories));
+		const created = applied(unprotected(), { ...goal, values: { ...goal.initial, ...goal.values } }, expected, new Set(categories));
 		return fixing.has('unprotected') ? { unprotected: true, ...created } : {
 			unprotected: true,
 			settings: created.settings,

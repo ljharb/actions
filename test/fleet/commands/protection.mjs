@@ -368,3 +368,171 @@ test('fleet/commands: on the branch protection drift report, a review setting al
 	t.deepEqual(replies(command(t, all, github).requests), [expectedReply(all, ['| `ljharb/reviewed` | would change: `reviews`: `true` → `false` (pinned) |'], true)], 'since fixing every setting only turns reviews off');
 	t.end();
 });
+
+// two people who can push, and a bot, which doesn't count
+const maintainers = [
+	{ login: 'alice', type: 'User', permissions: { admin: true, push: true } },
+	{ login: 'bob', type: 'User', permissions: { push: true } },
+	{ login: 'renovate[bot]', type: 'Bot', permissions: { push: true } },
+];
+const forcing = { ...protection(), allow_force_pushes: { enabled: true } }; // eslint-disable-line camelcase
+
+/** @type {GitHubScenario} */
+const several = githubFor(
+	{
+		...fleet,
+		shared: { protection: protection({ admins: false }) },
+		forcing: { protection: forcing },
+		solo: { protection: protection({ admins: false }) },
+		flaky: { protection: protection({ admins: false }) },
+		secret: { protection: protection({ admins: false }), isPrivate: true },
+	},
+	{
+		collaborators: {
+			'ljharb/shared': maintainers,
+			'ljharb/forcing': maintainers,
+			'ljharb/solo': maintainers.slice(0, 1).concat(maintainers.slice(2)),
+			'ljharb/flaky': { status: 403, body: { message: 'Resource not accessible by integration' } },
+			'ljharb/secret': maintainers,
+		},
+	},
+);
+
+test('fleet/commands: on the branch protection drift report, `/fix` never changes enforcing admins, nor force pushes, on a repository with several maintainers, whatever the filters', (t) => {
+	['enforce_admins', 'allow_force_pushes', 'settings', 'enforce_admins allow_force_pushes'].forEach((kinds) => {
+		const line = `/fix ljharb/shared ljharb/forcing ljharb/flaky ${kinds}`;
+		const { status, requests } = command(t, line, several);
+		t.equal(status, 0, `${kinds}: exits successfully`);
+		t.deepEqual(replies(requests), [expectedReply(line, ['shared', 'forcing', 'flaky'].sort().map((name) => `| \`ljharb/${name}\` | nothing to fix |`), false)], `${kinds}: nothing to fix, whether it has several maintainers, or that couldn’t be read`);
+		t.deepEqual(writes(requests), [], `${kinds}: and nothing is written`);
+	});
+
+	const line = '/fix ljharb/* settings';
+	const { requests } = command(t, line, several);
+	t.deepEqual(replies(requests), [expectedReply(line, [`| \`ljharb/drifted\` | changed: ${admins} |`, `| \`ljharb/solo\` | changed: ${admins} |`], false)], 'one person and a bot are one maintainer, so its settings are fixed as ever; the rest aren’t selected at all');
+	t.deepEqual(writes(requests).map((w) => w.path), ['drifted', 'solo'].map((name) => `/repos/ljharb/${name}/branches/main/protection`), 'writing neither those with several maintainers, nor the private one that has several too');
+	t.end();
+});
+
+test('fleet/commands: on the branch protection drift report, `/fix` keeps enforcing admins, and blocking force pushes, on a repository with several maintainers, against the consensus', (t) => {
+	const lax = { ...protection({ admins: false }), allow_force_pushes: { enabled: true } }; // eslint-disable-line camelcase
+	/** @type {(collaborators: unknown[]) => GitHubScenario} */
+	const githubWith = (collaborators) => githubFor(
+		{
+			a: { protection: lax },
+			b: { protection: lax },
+			c: { protection: lax },
+			keeper: { protection: protection({ linear: false }) },
+		},
+		{ collaborators: { 'ljharb/keeper': collaborators } },
+	);
+	const line = '/fix ljharb/keeper';
+	const linear = '`required_linear_history`: `false` → `true`';
+
+	const kept = command(t, line, githubWith(maintainers));
+	t.deepEqual(replies(kept.requests), [expectedReply(line, [`| \`ljharb/keeper\` | changed: ${linear} |`], false)], 'with several maintainers, it fixes only the rest');
+	t.equal(writes(kept.requests)[0]?.body.enforce_admins, true, 'keeping admins enforced');
+	t.equal(writes(kept.requests)[0]?.body.allow_force_pushes, false, 'and force pushes blocked');
+
+	const single = command(t, line, githubWith(maintainers.slice(1)));
+	t.deepEqual(replies(single.requests), [expectedReply(line, [`| \`ljharb/keeper\` | changed: \`enforce_admins\`: \`true\` → \`false\`<br>${linear}<br>\`allow_force_pushes\`: \`false\` → \`true\` |`], false)], 'with one, it’s fixed to the consensus as ever');
+	t.end();
+});
+
+test('fleet/commands: on the branch protection drift report, `/fix` changes what’s pinned on a repository with several maintainers', (t) => {
+	const line = '/fix ljharb/shared enforce_admins';
+	const { requests } = command(t, line, { ...several, accounts: { ljharb: { text: '{ "protection": { "enforce_admins": true } }' } } });
+	t.deepEqual(replies(requests), [expectedReply(line, ['| `ljharb/shared` | changed: `enforce_admins`: `false` → `true` (pinned) |'], false)], 'as it would anywhere else');
+	t.equal(writes(requests)[0]?.body.enforce_admins, true, 'writing it');
+	t.end();
+});
+
+/**
+ * What `/fix` writes protecting a branch: the standard checks, linear history (the consensus), and `enforce_admins` and `allow_force_pushes` as given, everything else off.
+ * @type {(enforceAdmins: boolean, allowForcePushes: boolean) => Record<string, unknown>}
+ */
+function protectedBody(enforceAdmins, allowForcePushes) {
+	return {
+		required_status_checks: { strict: false, checks: standardChecks.map((context) => ({ context })) }, // eslint-disable-line camelcase
+		enforce_admins: enforceAdmins, // eslint-disable-line camelcase
+		required_pull_request_reviews: null, // eslint-disable-line camelcase
+		restrictions: null,
+		required_linear_history: true, // eslint-disable-line camelcase
+		allow_force_pushes: allowForcePushes, // eslint-disable-line camelcase
+		allow_deletions: false, // eslint-disable-line camelcase
+		block_creations: false, // eslint-disable-line camelcase
+		required_conversation_resolution: false, // eslint-disable-line camelcase
+		lock_branch: false, // eslint-disable-line camelcase
+		allow_fork_syncing: false, // eslint-disable-line camelcase
+	};
+}
+
+test('fleet/commands: on the branch protection drift report, `/fix` protecting a branch on a repository with several maintainers enforces admins, and blocks force pushes, against the consensus', (t) => {
+	const lax = { ...protection({ admins: false }), allow_force_pushes: { enabled: true } }; // eslint-disable-line camelcase
+	/** @type {GitHubScenario} */
+	const github = githubFor(
+		{
+			a: { protection: lax },
+			b: { protection: lax },
+			c: { protection: lax },
+			fresh: { protection: null },
+			flaky: { protection: null },
+			alone: { protection: null },
+			shared: { protection: { ...lax, required_linear_history: { enabled: false } } }, // eslint-disable-line camelcase
+		},
+		{
+			collaborators: {
+				'ljharb/fresh': maintainers,
+				'ljharb/flaky': { status: 403, body: { message: 'Resource not accessible by integration' } },
+				'ljharb/alone': maintainers.slice(1),
+				'ljharb/shared': maintainers,
+			},
+		},
+	);
+	const checks = standardChecks.map((c) => `requires \`${c}\``).join('<br>');
+	const linear = '`required_linear_history`: `false` → `true`';
+	const safe = `protects it<br>${admins}<br>${linear}<br>${checks}`;
+	const consensus = `protects it<br>${linear}<br>\`allow_force_pushes\`: \`false\` → \`true\`<br>${checks}`;
+	const rows = [
+		`| \`ljharb/alone\` | changed: ${consensus} |`,
+		`| \`ljharb/flaky\` | changed: ${safe} |`,
+		`| \`ljharb/fresh\` | changed: ${safe} |`,
+		`| \`ljharb/shared\` | changed: ${linear} |`,
+	];
+
+	const dryRun = '/dry-run fix ljharb/*';
+	const planned = command(t, dryRun, github);
+	t.deepEqual(replies(planned.requests), [expectedReply(dryRun, rows.map((row) => row.replace('| changed: ', '| would change: ')), true)], 'a dry run says it would protect each, enforcing admins only where there are several maintainers, or might be');
+	t.deepEqual(writes(planned.requests), [], 'and writes nothing');
+
+	const line = '/fix ljharb/*';
+	const { requests } = command(t, line, github);
+	t.deepEqual(replies(requests), [expectedReply(line, rows, false)], 'with several maintainers, or not knowing, protecting it enforces admins, and blocks force pushes; with one, it’s the consensus as ever');
+	const bodies = Object.fromEntries(writes(requests).map((w) => [w.path.split('/')[3], w.body]));
+	t.deepEqual(bodies.fresh, protectedBody(true, false), 'with several maintainers, it writes exactly enforcing admins, and blocking force pushes, with the rest of the consensus');
+	t.deepEqual(bodies.flaky, protectedBody(true, false), 'as it does when they couldn’t be read');
+	t.deepEqual(bodies.alone, protectedBody(false, true), 'with one, it writes the consensus');
+	t.equal(bodies.shared?.enforce_admins, false, 'while protection a repository with several maintainers already has keeps admins as they are');
+	t.equal(bodies.shared?.allow_force_pushes, true, 'and force pushes too');
+
+	const pinned = command(t, '/fix ljharb/fresh', { ...github, accounts: { ljharb: { text: '{ "protection": { "enforce_admins": false } }' } } });
+	t.deepEqual(replies(pinned.requests), [expectedReply('/fix ljharb/fresh', [`| \`ljharb/fresh\` | changed: protects it<br>${linear}<br>${checks} |`], false)], 'a pin wins over enforcing admins');
+	t.deepEqual(writes(pinned.requests)[0]?.body, protectedBody(false, false), 'writing what’s pinned, and blocking force pushes, which isn’t');
+
+	const strict = githubFor(
+		{
+			a: { protection: protection() },
+			b: { protection: protection() },
+			c: { protection: protection() },
+			fresh: { protection: null },
+		},
+		{
+			collaborators: { 'ljharb/fresh': maintainers },
+			accounts: { ljharb: { text: '{ "protection": { "allow_force_pushes": true } }' } },
+		},
+	);
+	const pinnedForce = command(t, '/fix ljharb/fresh', strict);
+	t.deepEqual(replies(pinnedForce.requests), [expectedReply('/fix ljharb/fresh', [`| \`ljharb/fresh\` | changed: protects it<br>${admins}<br>${linear}<br>\`allow_force_pushes\`: \`false\` → \`true\` (pinned)<br>${checks} |`], false)], 'as it does over blocking force pushes, against the consensus too');
+	t.deepEqual(writes(pinnedForce.requests)[0]?.body, protectedBody(true, true), 'writing what’s pinned, and enforcing admins, which isn’t');
+	t.end();
+});

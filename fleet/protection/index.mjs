@@ -11,9 +11,12 @@ import { gistToken, publish } from '../lib/report.mjs';
 import {
 	checkSafely,
 	fleetConsensus,
+	heldBy,
 	isCovered,
 	permissions,
+	readAllMaintainers,
 	readRepos,
+	warningsFor,
 } from './check.mjs';
 import { marker } from './marker.mjs';
 import { report } from './report.mjs';
@@ -65,18 +68,24 @@ async function main() {
 
 	const checked = states.filter(isCovered);
 	const read = await readRepos(auth, checked);
+	const maintainers = await readAllMaintainers(auth, checked);
 	const agreed = fleetConsensus(read);
 	// a private repository whose account's plan doesn't offer classic protection isn't checked, so it isn't counted either
 	const installed = read.filter((r) => !('unavailable' in r)).length;
 	const all = checked.flatMap((state, i) => {
-		const result = checkSafely(read[i], state, agreed);
+		const result = checkSafely(read[i], state, agreed, heldBy(maintainers[i]));
 		return result ? [{ result, private: state.private }] : [];
 	});
 	// the issue, the run summary, and the gist (which is secret, but readable by anyone with its link) are public, so private repositories are only counted
 	const results = all.filter((r) => !r.private).map((r) => r.result);
 	const privateCount = all.length - results.length;
-	// an incomplete check is never reported as "no discrepancies"
-	const found = all.length > 0 || failures.length > 0 || waiting.length > 0
+	const allWarned = checked.flatMap((state, i) => {
+		const warnings = warningsFor(read[i], state, maintainers[i]);
+		return warnings.length > 0 ? [{ warned: { repository: state.repository, warnings }, private: state.private }] : [];
+	});
+	const warned = allWarned.filter((w) => !w.private).map((w) => w.warned);
+	// an incomplete check is never reported as "no discrepancies", nor are warnings left unreported by closing the issue
+	const found = all.length > 0 || allWarned.length > 0 || failures.length > 0 || waiting.length > 0
 		? report(
 			results,
 			privateCount,
@@ -85,6 +94,8 @@ async function main() {
 				installed,
 				consensus: agreed,
 				pinned: pinnedBy(checked),
+				warned,
+				privateWarned: allWarned.length - warned.length,
 			},
 			waiting,
 		)

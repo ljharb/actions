@@ -93,3 +93,45 @@ test('report: the summary', (t) => {
 	t.notOk(summary(written, false).includes('<b>Commands</b>'), 'but not in the run’s summary');
 	t.end();
 });
+
+test('report: warnings', (t) => {
+	const agreed = consensus([settings, settings, settings]);
+	const warning = '`enforce_admins` is `false`, though it has several maintainers; `/fix` never changes it there';
+	const { title, parts, summary } = report([], 0, [], {
+		installed: 3,
+		consensus: agreed,
+		pinned: [],
+		warned: [{ repository: 'ljharb/shared', warnings: [warning, 'another'] }],
+		privateWarned: 2,
+	});
+	const full = parts.join('\n');
+	t.equal(title, 'Branch protection drift: 0 of 3 repositories', 'warnings aren’t discrepancies');
+	t.ok(full.includes('3 have warnings, which aren’t discrepancies (2 of them private, so not listed).'), 'counting them, and the private ones');
+	t.ok(full.includes('### Warnings'), 'in a section of their own');
+	t.ok(full.includes('2 private repositories have warnings too, so not listed.'), 'which says how many private ones aren’t listed');
+	t.ok(full.includes(`- <a href="https://github.com/ljharb/shared/settings/branches"><code>ljharb/shared</code></a>: ${warning}; another`), 'listing each public one’s');
+	t.ok(full.includes('On a repository with several maintainers'), 'the consensus says which settings those are');
+	const issue = summary({ error: 'the gist could not be written' }, true);
+	t.ok(issue.includes('3 have warnings, which aren’t discrepancies'), 'the summary counts them');
+	t.ok(issue.includes('closed when there are none, nor any warnings'), 'and the issue stays open for them');
+
+	const one = report([], 0, [], {
+		installed: 1,
+		consensus: agreed,
+		pinned: [],
+		warned: [],
+		privateWarned: 1,
+	}).parts.join('\n');
+	t.ok(one.includes('1 has warnings, which aren’t discrepancies (1 of them private, so not listed).'), 'one is counted as one');
+	t.ok(one.includes('1 private repository has warnings too, so not listed.'), 'even when it’s private, and none are listed');
+
+	const listed = report([], 0, [], {
+		installed: 1,
+		consensus: agreed,
+		pinned: [],
+		warned: [{ repository: 'ljharb/shared', warnings: [warning] }],
+	}).parts.join('\n');
+	t.ok(listed.includes('1 has warnings, which aren’t discrepancies.'), 'with no private ones, there’s nothing more to say');
+	t.ok(listed.includes('so `/fix` never changes them (see the consensus, above).'), 'in either place');
+	t.end();
+});

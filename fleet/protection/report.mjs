@@ -17,16 +17,16 @@ import {
 import { kindsOf } from './check.mjs';
 import { templateChecks } from './checks.mjs';
 import { marker } from './marker.mjs';
-import { fields, minimum } from './settings.mjs';
+import { fields, guarded, minimum } from './settings.mjs';
 
-/** @import { Result } from './check.mjs' */
+/** @import { Result, Warned } from './check.mjs' */
 /** @import { Category, Change, Consensus, Pins, Tally, Value } from './settings.mjs' */
 /** @import { Failure } from '../lib/app.mjs' */
 /** @import { Unit } from '../lib/markdown.mjs' */
 /** @import { Report } from '../lib/report.mjs' */
 /**
- * How many repositories were checked, the fleet's consensus they were checked against, and what each account whose defaults pin anything (that applies to its public repositories) pins.
- * @typedef {{ installed: number, consensus: Consensus, pinned: { owner: string, pins: Pins }[] }} Checked
+ * How many repositories were checked, the fleet's consensus they were checked against, what each account whose defaults pin anything (that applies to its public repositories) pins, and the public repositories with warnings (`warned`; see `warningsFor` in `./check.mjs`), and how many private ones have any (`privateWarned`), none when not given.
+ * @typedef {{ installed: number, consensus: Consensus, pinned: { owner: string, pins: Pins }[], warned?: Warned[], privateWarned?: number }} Checked
  */
 /** @typedef {{ owner: string, results: Result[] }} Account */
 
@@ -94,6 +94,35 @@ function accountTable({ owner, results }) {
 	];
 }
 
+const guardedFields = guarded.map(({ field }) => code(field)).join(' and ');
+const safeValues = guarded.map(({ field, safe }) => `${code(field)}: ${code(String(safe))}`).join(' and ');
+
+// what the full report and the summary say about repositories with several maintainers (see `guarded` in `./settings.mjs`)
+const severalText = [
+	'On a repository with several maintainers (at least 2 accounts that aren’t bots with write access or more, whether directly, through a team or its organization’s base permissions, or as an owner of its organization),',
+	`${safeValues} are never a discrepancy, whatever the consensus,`,
+	'and the opposite is only a warning, which no `/fix` filter selects:',
+	`\`/fix\` never changes ${guardedFields} on a branch there that’s protected, and protecting one that isn’t sets ${safeValues},`,
+	'unless its account’s defaults pin them, which are then checked and fixed as any other pinned setting is.',
+	`A repository whose maintainers couldn’t be read is treated the same way, and, when its branch is protected, has a warning saying so, since ${guardedFields} aren’t checked there.`,
+].join(' ');
+
+/** @type {(warned: Warned[], privateWarned: number) => string[]} */
+function warningLines(warned, privateWarned) {
+	if (warned.length + privateWarned === 0) {
+		return [];
+	}
+	return [
+		'',
+		'### Warnings',
+		'',
+		`These aren’t discrepancies, so \`/fix\` never changes them (see the consensus, above)${privateWarned > 0 ? `; ${privateWarned} private ${privateWarned === 1 ? 'repository has' : 'repositories have'} warnings too, so not listed` : ''}.`,
+	].concat(
+		warned.length > 0 ? [''] : [],
+		warned.map(({ repository, warnings }) => `- ${fileLink(`${serverURL}/${repository}/settings/branches`, repository)}: ${warnings.join('; ')}`),
+	);
+}
+
 /** @type {(tally: Tally) => string} */
 function counted({
 	value, count, of,
@@ -118,6 +147,8 @@ function consensusLines(agreed) {
 		'### Consensus',
 		'',
 		`What the fleet’s public repositories agree on: whether a default branch is protected, from all of them, and each setting, from the protected ones it applies to (the review settings only to those that require reviews, and \`strict\` only to those that require status checks). A consensus is a strict majority, of at least ${minimum} of them; a tie never is. A setting with none is never a discrepancy, nor is an unprotected branch, unless the consensus is that branches are protected.`,
+		'',
+		severalText,
 	].concat(
 		settled.length > 0 ? [
 			'', '| Setting | Consensus | Repositories |', '| --- | --- | --: |',
@@ -170,11 +201,16 @@ function accountCounts(accounts) {
 // eslint-disable-next-line max-params
 export function report(results, privateCount, failures, checked, waiting = []) {
 	const total = results.length + privateCount;
+	const { warned = [], privateWarned = 0 } = checked;
+	const warnedTotal = warned.length + privateWarned;
 	/** @type {(updated: string) => string} */
 	const intro = (updated) => [
 		`[This run](${runURL}) checked the classic protection of the default branch of ${checked.installed} repositories the fleet App is installed on, against the fleet’s consensus, and the status checks the workflow templates run.`,
 		`${total} have discrepancies${privateCount > 0 ? ` (${privateCount} of them private, so not listed)` : ''}.`,
-	].concat(updated ? [updated] : []).join(' ');
+	].concat(
+		warnedTotal > 0 ? [`${warnedTotal} ${warnedTotal === 1 ? 'has' : 'have'} warnings, which aren’t discrepancies${privateWarned > 0 ? ` (${privateWarned} of them private, so not listed)` : ''}.`] : [],
+		updated ? [updated] : [],
+	).join(' ');
 	const accounts = byAccount(results);
 	const title = `Branch protection drift: ${total} of ${checked.installed} repositories`;
 	const settled = consensusLines(checked.consensus).concat(pinnedLines(checked.pinned));
@@ -189,6 +225,7 @@ export function report(results, privateCount, failures, checked, waiting = []) {
 			problems(failures, waiting),
 			settled,
 			checksLines(),
+			warningLines(warned, privateWarned),
 			accounts.flatMap((account) => noUnits.concat('', accountTable(account))),
 			'',
 			legend({ report: 'protection' }),
@@ -206,9 +243,9 @@ export function report(results, privateCount, failures, checked, waiting = []) {
 			/** @type {(listFailures: boolean, withAccounts: boolean, detailed?: boolean) => string} */
 			const render = (listFailures, withAccounts, detailed = true) => noLines.concat(
 				forIssue ? [marker] : [],
-				intro(forIssue ? 'This issue is updated in place on every run, and closed when there are none.' : ''),
+				intro(forIssue ? 'This issue is updated in place on every run, and closed when there are none, nor any warnings.' : ''),
 				'',
-				reportLink(written, 'every repository, every discrepancy, the fleet’s consensus, and the required status checks', detailed),
+				reportLink(written, 'every repository, every discrepancy and warning, the fleet’s consensus, and the required status checks', detailed),
 				summaryProblems(failures, waiting, listFailures, fullReport),
 				accounts.length > 0
 					? [''].concat(withAccounts

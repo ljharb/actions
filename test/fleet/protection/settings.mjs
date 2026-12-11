@@ -6,6 +6,7 @@ import {
 	consensus,
 	fields,
 	goalOf,
+	guarded,
 	isCategory,
 	isField,
 	minimum,
@@ -231,6 +232,31 @@ test('goalOf', (t) => {
 	t.end();
 });
 
+test('goalOf: held settings', (t) => {
+	const agreed = consensus([
+		settings({ enforce_admins: false, allow_force_pushes: true }), // eslint-disable-line camelcase
+		settings({ enforce_admins: false, allow_force_pushes: true }), // eslint-disable-line camelcase
+		settings({ enforce_admins: false, allow_force_pushes: true }), // eslint-disable-line camelcase
+	]);
+	const held = new Set(guarded.map(({ field }) => field));
+	t.deepEqual(guarded, [{ field: 'enforce_admins', safe: true }, { field: 'allow_force_pushes', safe: false }], 'enforcing admins, and blocking force pushes, are what a repository with several maintainers is never asked to undo');
+
+	const kept = goalOf(agreed, {}, held);
+	t.notOk('enforce_admins' in kept.values, 'a held setting has no goal, whatever the consensus');
+	t.notOk('allow_force_pushes' in kept.values, 'neither does the other');
+	t.equal(kept.values.required_linear_history, false, 'but the rest still do');
+	t.deepEqual(kept.initial, { enforce_admins: true, allow_force_pushes: false }, 'protecting a branch sets each held setting to its safe value'); // eslint-disable-line camelcase
+	t.deepEqual(goalOf(agreed, {}).initial, {}, 'but nothing that isn’t held');
+
+	const pinned = goalOf(agreed, { enforce_admins: false }, held); // eslint-disable-line camelcase
+	t.equal(pinned.values.enforce_admins, false, 'a pin still wins');
+	t.ok(pinned.pinned.has('enforce_admins'), 'and is marked as pinned');
+	t.notOk('allow_force_pushes' in pinned.values, 'while what isn’t pinned is still held');
+	t.deepEqual(pinned.initial, { allow_force_pushes: false }, 'and set to its safe value only when protecting a branch'); // eslint-disable-line camelcase
+
+	t.end();
+});
+
 test('plan: a protected branch', (t) => {
 	const current = settings({ reviews: true, dismiss_stale_reviews: false }, ['mine']); // eslint-disable-line camelcase
 	const wanted = goal({
@@ -354,6 +380,12 @@ test('plan: an unprotected branch', (t) => {
 	t.equal(filtered.unprotected, true, 'filtered to other kinds, it’s still unprotected');
 	t.deepEqual(filtered.settings.map((c) => c.field), ['enforce_admins'], 'with what protecting it would set');
 	t.equal(filtered.next, null, 'but it isn’t protected');
+
+	const initially = goal({ enforce_admins: false, allow_force_pushes: true }, { initial: { enforce_admins: true, allow_force_pushes: false } }); // eslint-disable-line camelcase
+	t.deepEqual(plan(null, goal({ allow_force_pushes: true }, { initial: { enforce_admins: true } }), []).settings.map((c) => [c.field, c.expected]), [['enforce_admins', true], ['allow_force_pushes', true]], 'protecting it sets what it sets initially, too'); // eslint-disable-line camelcase
+	const { next } = plan(null, initially, []);
+	t.deepEqual([next?.values.enforce_admins, next?.values.allow_force_pushes], [false, true], 'but what the goal says wins');
+	t.deepEqual(plan(settings(), goal({}, { initial: { enforce_admins: true } }), []).next, null, 'and a protected branch is never set to what’s set initially'); // eslint-disable-line camelcase
 
 	t.end();
 });

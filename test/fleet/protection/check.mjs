@@ -6,10 +6,14 @@ import {
 	checkRepo,
 	checkSafely,
 	fleetConsensus,
+	heldBy,
 	isCovered,
 	kindsOf,
+	readAllMaintainers,
+	readMaintainers,
 	readProtection,
 	readRepos,
+	warningsFor,
 } from '../../../fleet/protection/check.mjs';
 import { consensus, normalize } from '../../../fleet/protection/settings.mjs';
 import { repoState } from '../drift/helpers/states.mjs';
@@ -208,5 +212,147 @@ test('checkRepo, checkSafely, and kindsOf', (t) => {
 	);
 	t.deepEqual(kindsOf({ ...base, settings: [changeOf('strict', false, true)] }), ['settings', 'strict'], '`strict`, where status checks are required, is a kind of its own');
 	t.deepEqual(kindsOf({ ...base, settings: [changeOf('strict', undefined, true)], checks: ['x'] }), ['settings', 'checks'], 'but not where fixing the branch starts requiring them, which is only the missing checks’ discrepancy');
+	t.end();
+});
+
+/**
+ * A repository's collaborator, as GitHub lists it: a `User` unless `type` says otherwise, with `permissions` as given (unspecified, none at all).
+ * @type {(login: string, permissions?: Record<string, boolean>, type?: string) => Record<string, unknown>}
+ */
+function collaborator(login, permissions, type = 'User') {
+	return {
+		login,
+		type,
+		...permissions ? { permissions } : {},
+	};
+}
+
+const admin = {
+	pull: true,
+	triage: true,
+	push: true,
+	maintain: true,
+	admin: true,
+};
+
+test('readMaintainers', async (t) => {
+	/** @type {Record<string, unknown>[]} */
+	const readers = Array.from({ length: 100 }, (_, i) => collaborator(`reader${i}`, { pull: true, push: false }));
+	const requests = setup(t, {
+		collaborators: {
+			'ljharb/solo': [collaborator('alice', admin), collaborator('dependabot[bot]', { push: true }, 'Bot')],
+			'ljharb/pair': [collaborator('alice', { push: true }), collaborator('bob', { push: false, maintain: true })],
+			'ljharb/admins': [collaborator('alice', { push: false, admin: true }), collaborator('carol', { push: false, admin: true })],
+			'ljharb/readers': [collaborator('alice', admin), collaborator('reader', { pull: true, push: false }), collaborator('ghost')],
+			'ljharb/paged': readers.concat(collaborator('alice', admin), collaborator('bob', { push: true })),
+		},
+	});
+	const octokit = octokitFor('token', false);
+	/** @type {(name: string) => Promise<unknown>} */
+	const read = (name) => readMaintainers(octokit, { owner: 'ljharb', name });
+	t.deepEqual(await read('solo'), { several: false }, 'one person, and a bot, are one maintainer');
+	t.deepEqual(await read('pair'), { several: true }, 'two people who can push, or maintain, are several');
+	t.deepEqual(await read('admins'), { several: true }, 'as are two admins');
+	t.deepEqual(await read('readers'), { several: false }, 'but not those who can only read, nor one with no permissions listed');
+	t.deepEqual(await read('paged'), { several: true }, 'counting those on every page');
+	t.deepEqual(await read('none'), { several: false }, 'a repository with no collaborators listed has none');
+	const paths = requests.filter((r) => (/\/collaborators/).test(r.path)).map((r) => r.path);
+	t.ok(paths.every((p) => p.includes('affiliation=all') && p.includes('per_page=100') && !p.includes('permission=')), 'asking for every collaborator, however they have access, a hundred to a page, and telling their permissions itself');
+	t.equal(paths.filter((p) => p.startsWith('/repos/ljharb/paged/')).length, 2, 'reading each page');
+});
+
+test('readAllMaintainers', async (t) => {
+	const requests = setup(t, {
+		collaborators: {
+			'ljharb/pair': [collaborator('alice', admin), collaborator('bob', admin)],
+			'ljharb/failing': { status: 403, body: { message: 'secret detail' } },
+			'ljharb/secret': [collaborator('alice', admin)],
+		},
+	});
+	const read = await readAllMaintainers(appAuth('1', privateKey()), [
+		repoState({ name: 'secret', repository: 'ljharb/secret', private: true }),
+		repoState({ name: 'pair', repository: 'ljharb/pair' }),
+		repoState({ name: 'failing', repository: 'ljharb/failing' }),
+		repoState({ name: 'broken', repository: 'ljharb/broken', stateError: 'could not be read' }),
+	]);
+	t.deepEqual(read.map((m) => ('error' in m ? m.error : m.several)), [
+		false,
+		true,
+		'could not be read (HTTP 403)',
+		'could not be read',
+	], 'whether each has several maintainers, in their order, or why that couldn’t be read, without what GitHub said');
+	const tokens = requests.filter((r) => (/\/access_tokens$/).test(r.path));
+	t.deepEqual(tokens.map((r) => r.body), [{ permissions: { metadata: 'read' } }], 'with one token per installation, that can only read metadata');
+});
+
+test('heldBy', (t) => {
+	t.deepEqual([...heldBy({ several: false })], [], 'one maintainer holds nothing');
+	t.deepEqual([...heldBy({ several: true })], ['enforce_admins', 'allow_force_pushes'], 'several hold enforcing admins, and force pushes');
+	t.deepEqual([...heldBy({ error: 'could not be read' })], ['enforce_admins', 'allow_force_pushes'], 'as does not knowing');
+	t.end();
+});
+
+test('checkRepo: a repository with several maintainers', (t) => {
+	const lax = normalize(Object({ ...protection({ admins: false }), allow_force_pushes: { enabled: true } })); // eslint-disable-line camelcase
+	const agreed = consensus([
+		lax,
+		lax,
+		lax,
+	]);
+	/** @type {Read} */
+	const strict = { repository: 'ljharb/repo', private: false, settings: normalize(Object(protection())) };
+	t.deepEqual(checkRepo(strict, repoState(), agreed)?.settings.map((c) => [c.field, c.expected]), [['enforce_admins', false], ['allow_force_pushes', true]], 'with one maintainer, enforcing admins, and blocking force pushes, are drift from such a consensus');
+	t.equal(checkRepo(strict, repoState(), agreed, heldBy({ several: false }))?.settings.length, 2, 'as they are when that’s known');
+	t.equal(checkRepo(strict, repoState(), agreed, heldBy({ several: true })), null, 'with several, neither is');
+	t.equal(checkSafely(strict, repoState(), agreed, heldBy({ error: 'could not be read' })), null, 'nor when that isn’t known');
+
+	const pinning = repoState({
+		config: {
+			workflows: {},
+			readme: true,
+			protection: { enforce_admins: false }, // eslint-disable-line camelcase
+		},
+	});
+	t.deepEqual(checkRepo(strict, pinning, agreed, heldBy({ several: true }))?.settings, [
+		{
+			field: 'enforce_admins',
+			actual: true,
+			expected: false,
+			pinned: true,
+		},
+	], 'but what its account’s defaults pin is checked as ever');
+	t.end();
+});
+
+test('warningsFor', (t) => {
+	/** @type {(admins: boolean, forcing: boolean) => Read} */
+	const readOf = (admins, forcing) => ({
+		repository: 'ljharb/repo',
+		private: false,
+		settings: normalize(Object({ ...protection({ admins }), allow_force_pushes: { enabled: forcing } })), // eslint-disable-line camelcase
+	});
+	/** @type {(protection: Record<string, boolean>) => ReturnType<typeof repoState>} */
+	const pinning = (pins) => repoState({ config: { workflows: {}, readme: true, protection: pins } });
+	const several = { several: true };
+	const lax = readOf(false, true);
+
+	t.deepEqual(warningsFor(lax, repoState(), several), [
+		'`enforce_admins` is `false`, though it has several maintainers; `/fix` never changes it there',
+		'`allow_force_pushes` is `true`, though it has several maintainers; `/fix` never changes it there',
+	], 'with several maintainers, each that isn’t its safe value');
+	t.deepEqual(warningsFor(readOf(true, false), repoState(), several), [], 'none that are');
+	t.deepEqual(warningsFor(lax, repoState(), { several: false }), [], 'none with one maintainer');
+	t.deepEqual(warningsFor(lax, pinning({ enforce_admins: false }), several), ['`allow_force_pushes` is `true`, though it has several maintainers; `/fix` never changes it there'], 'none for what’s pinned'); // eslint-disable-line camelcase
+	t.deepEqual(warningsFor(lax, pinning({ enforce_admins: true, allow_force_pushes: false }), { error: 'could not be read' }), [], 'nor, with everything pinned, for not knowing'); // eslint-disable-line camelcase
+	t.deepEqual(warningsFor({ repository: 'ljharb/repo', private: false, settings: null }, repoState(), several), [], 'an unprotected branch has none');
+
+	const failure = { error: 'could not be read (HTTP 403)' };
+	t.deepEqual(warningsFor(readOf(true, false), repoState(), failure), ['its maintainers could not be read (HTTP 403), so `enforce_admins` and `allow_force_pushes` weren’t checked, and `/fix` leaves them as they are'], 'not knowing its maintainers is, even where both are safe');
+	t.deepEqual(warningsFor({ repository: 'ljharb/repo', private: false, settings: null }, repoState(), failure), [], 'but not on an unprotected branch, which has nothing to check, and which protecting sets both safe on');
+	t.deepEqual(warningsFor(lax, pinning({ allow_force_pushes: false }), failure), ['its maintainers could not be read (HTTP 403), so `enforce_admins` wasn’t checked, and `/fix` leaves it as it is'], 'naming only what isn’t pinned'); // eslint-disable-line camelcase
+
+	t.deepEqual(warningsFor({ repository: 'ljharb/repo', private: false, error: 'could not be read' }, repoState(), several), [], 'nothing when its protection couldn’t be read');
+	t.deepEqual(warningsFor({ repository: 'ljharb/repo', private: true, unavailable: true }, repoState(), several), [], 'nor when it can’t have any');
+	t.deepEqual(warningsFor(lax, repoState({ configError: 'bad config' }), several), [], 'nor with a config error');
 	t.end();
 });

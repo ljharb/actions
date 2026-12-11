@@ -234,3 +234,82 @@ test('fleet/protection: a private repository whose account’s plan doesn’t of
 	t.match(stdout, /^3 of 6 repositories have discrepancies; /m, 'neither a discrepancy, nor an error, nor counted at all');
 	t.end();
 });
+
+const pair = [
+	{ login: 'alice', type: 'User', permissions: { push: true } },
+	{ login: 'bob', type: 'User', permissions: { push: true } },
+	{ login: 'dependabot[bot]', type: 'Bot', permissions: { push: true } },
+];
+const sharing = names.concat('shared', 'forcing', 'flaky');
+
+/** @type {Scenario} */
+const shared = {
+	...github,
+	installationRepos: { 1: sharing.map((n) => installedRepo('ljharb', n, { private: n === 'secret' })) },
+	repos: {
+		...github.repos,
+		'ljharb/shared': repo(),
+		'ljharb/forcing': repo(),
+		'ljharb/flaky': repo(),
+	},
+	protection: {
+		...github.protection,
+		'ljharb/shared': protection({ admins: false }),
+		'ljharb/forcing': { ...protection(), allow_force_pushes: { enabled: true } }, // eslint-disable-line camelcase
+		'ljharb/flaky': protection({ admins: false }),
+	},
+	collaborators: {
+		'ljharb/a': pair.slice(1),
+		'ljharb/shared': pair,
+		'ljharb/forcing': pair,
+		'ljharb/secret': pair,
+		'ljharb/flaky': { status: 403, body: { message: 'Resource not accessible by integration' } },
+	},
+};
+
+test('fleet/protection: on a repository with several maintainers, enforcing admins, and blocking force pushes, are never drift, and the opposite is a warning', (t) => {
+	const {
+		status,
+		stdout,
+		requests,
+		summary,
+	} = run(shared);
+	t.equal(status, 0, 'exits successfully');
+	t.match(stdout, /^3 of 10 repositories have discrepancies; /m, 'counting neither those with several maintainers, nor the one whose maintainers couldn’t be read, nor the private one, as discrepancies');
+
+	const reads = requests.filter((r) => r.method === 'GET' && (/\/collaborators/).test(r.path)).map((r) => r.path.split('?')[0]);
+	t.deepEqual(reads, sharing.filter((n) => n !== 'optout' && n !== 'secret').sort().concat('secret').map((n) => `/repos/ljharb/${n}/collaborators`), 'reading each covered repository’s collaborators once, private ones last');
+	const tokens = requests.filter((r) => (/\/access_tokens$/).test(r.path)).map((r) => r.body?.permissions);
+	t.ok(tokens.some((p) => p?.metadata === 'read' && Object.keys(p).length === 1), 'with a token that can only read metadata');
+
+	const [created] = issueWrites(requests);
+	const body = String(created?.body.body);
+	t.ok(body.includes('4 have warnings, which aren’t discrepancies (1 of them private, so not listed).'), 'the issue counts the warnings');
+
+	const full = gistContent(t, requests);
+	t.ok(full.includes('<a href="https://github.com/ljharb/shared/settings/branches"><code>ljharb/shared</code></a>: `enforce_admins` is `false`, though it has several maintainers; `/fix` never changes it there'), 'enforcing admins’ being off is a warning');
+	t.ok(full.includes('<code>ljharb/forcing</code></a>: `allow_force_pushes` is `true`, though it has several maintainers; `/fix` never changes it there'), 'as are force pushes’ being allowed');
+	t.ok(full.includes('<code>ljharb/flaky</code></a>: its maintainers could not be read (HTTP 403), so `enforce_admins` and `allow_force_pushes` weren’t checked, and `/fix` leaves them as they are'), 'not knowing a repository’s maintainers is, with only the HTTP status');
+	t.notOk(full.includes('<a href="https://github.com/ljharb/a/'), 'a repository with one maintainer that matches has none');
+	['shared', 'forcing', 'flaky'].forEach((name) => {
+		t.notOk(full.includes(`<tr><td><a href="https://github.com/ljharb/${name}/`), `ljharb/${name} isn’t a discrepancy`);
+	});
+	t.ok(full.includes('<tr><td><a href="https://github.com/ljharb/drifted/settings/branches"><code>ljharb/drifted</code></a></td><td></td><td>\n<ul>\n<li><code>enforce_admins</code>: <code>false</code> → <code>true</code></li>'), 'while it still is on a repository with one maintainer');
+	t.ok(full.includes('| `enforce_admins` | `true` | 4 of 7 |'), 'the consensus is told as ever, from every public repository read');
+	[['the log', stdout], ['the summary', summary], ['the issue', body], ['the gist', full]].forEach(([where, text]) => {
+		t.notOk(text.includes('ljharb/secret') || text.includes('alice') || text.includes('Resource not accessible'), `${where} has no private repository, no collaborator, nor GitHub’s message`);
+	});
+	t.end();
+});
+
+test('fleet/protection: on a repository with several maintainers, what’s pinned is checked as ever, without a warning', (t) => {
+	const { requests } = run({
+		...shared,
+		accounts: { ljharb: { text: JSON.stringify({ protection: { required_linear_history: true, enforce_admins: true } }) } }, // eslint-disable-line camelcase
+	});
+	const full = gistContent(t, requests);
+	t.ok(full.includes('<tr><td><a href="https://github.com/ljharb/shared/settings/branches"><code>ljharb/shared</code></a></td><td></td><td>\n<ul>\n<li><code>enforce_admins</code>: <code>false</code> → <code>true</code> (pinned)</li>'), 'a pinned setting is a discrepancy');
+	t.notOk(full.includes('<code>ljharb/shared</code></a>: '), 'and not a warning');
+	t.ok(full.includes('<code>ljharb/flaky</code></a>: its maintainers could not be read (HTTP 403), so `allow_force_pushes` wasn’t checked, and `/fix` leaves it as it is'), 'nor is it what’s unknown');
+	t.end();
+});

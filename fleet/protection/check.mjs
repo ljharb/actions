@@ -1,15 +1,25 @@
 import { eachRepo } from '../lib/app.mjs';
+import { code } from '../lib/markdown.mjs';
 import { expectedChecks } from './checks.mjs';
 import {
 	consensus,
 	goalOf,
+	guarded,
 	isDependent,
 	normalize,
 	plan,
 } from './settings.mjs';
 
 /** @import { Octokit, RepoState, appAuth } from '../lib/app.mjs' */
-/** @import { Category, Change, Consensus, Goal, Settings } from './settings.mjs' */
+/** @import { Category, Change, Consensus, Field, Goal, Settings } from './settings.mjs' */
+/**
+ * Whether a repository has several maintainers (see `readMaintainers`), or, when that couldn't be read, why (see `eachRepo`).
+ * @typedef {{ several: boolean } | { error: string }} Maintainers
+ */
+/**
+ * What's worth warning about a repository's protection that's never a discrepancy (see `warningsFor`).
+ * @typedef {{ repository: string, warnings: string[] }} Warned
+ */
 /** @typedef {ReturnType<typeof appAuth>} Auth */
 /**
  * A repository's default branch's classic protection (`settings`, `null` when it has none); for a private one whose account's plan doesn't offer it, `unavailable` (see `isUnavailable`); or, when it couldn't be read, `error`.
@@ -108,6 +118,65 @@ export async function readRepos(auth, states) {
 }
 
 /**
+ * Whether `owner/name` has several maintainers: at least 2 accounts that aren't bots with write access or more (Write, Maintain, or Admin), whether directly, through a team, through its organization's base permissions, or as an owner of it (every collaborator GitHub lists with `affiliation: all`).
+ * What each can do is from its own `permissions`, rather than from asking GitHub for only those with `permission: push`, whose docs don't say whether that includes Maintain and Admin.
+ * @type {(octokit: Octokit, repo: { owner: string, name: string }) => Promise<Maintainers>}
+ */
+export async function readMaintainers(octokit, { owner, name }) {
+	const collaborators = await octokit.paginate(octokit.rest.repos.listCollaborators, {
+		owner,
+		repo: name,
+		affiliation: 'all',
+		per_page: 100, // eslint-disable-line camelcase
+	});
+	const maintainers = collaborators.filter(({ type, permissions: can }) => type !== 'Bot' && !!(can?.push || can?.maintain || can?.admin));
+	return { several: maintainers.length > 1 };
+}
+
+/**
+ * For each of `states`, whether it has several maintainers (see `Maintainers`), in their order, each read with only the Metadata permission (see `eachRepo`), which listing a repository's collaborators takes: a failure to read one is only that repository's.
+ * @type {(auth: Auth, states: RepoState[]) => Promise<Maintainers[]>}
+ */
+export async function readAllMaintainers(auth, states) {
+	return eachRepo(auth, states, { metadata: 'read' }, readMaintainers);
+}
+
+/**
+ * The settings (see `guarded`) to leave as they are on a repository with `maintainers`, or, protecting its branch, to set to their safe values: on one with several, and on one whose maintainers couldn't be read, since it might have.
+ * @type {(maintainers: Maintainers) => Set<Field>}
+ */
+export function heldBy(maintainers) {
+	return new Set('error' in maintainers || maintainers.several ? guarded.map(({ field }) => field) : []);
+}
+
+/**
+ * What's worth warning about `state`'s protection, as `read`, on a repository with `maintainers`, that's never a discrepancy (see `guarded`), for each of those settings its account's defaults don't pin: on one with several maintainers, each that isn't its safe value, which `/fix` never changes there; or that its maintainers couldn't be read, so that those settings weren't checked.
+ * Nothing when its protection wasn't read, or it has a config error, since then it isn't checked at all (see `checkRepo`); nor when it's unprotected, since then there's nothing to check, and protecting it sets each to its safe value (see `goalOf`).
+ * @type {(read: Read, state: RepoState, maintainers: Maintainers) => string[]}
+ */
+export function warningsFor(read, state, maintainers) {
+	if (!('settings' in read) || state.configError) {
+		return [];
+	}
+	const { settings } = read;
+	if (settings === null) {
+		return [];
+	}
+	const pins = state.config.protection || {};
+	const unpinned = guarded.filter(({ field }) => pins[field] === undefined);
+	if (unpinned.length === 0) {
+		return [];
+	}
+	if ('error' in maintainers) {
+		return [`its maintainers ${maintainers.error}, so ${unpinned.map(({ field }) => code(field)).join(' and ')} ${unpinned.length === 1 ? 'wasn’t' : 'weren’t'} checked, and \`/fix\` leaves ${unpinned.length === 1 ? 'it' : 'them'} as ${unpinned.length === 1 ? 'it is' : 'they are'}`];
+	}
+	if (!maintainers.several) {
+		return [];
+	}
+	return unpinned.flatMap(({ field, safe }) => (settings.values[field] === safe ? [] : [`${code(field)} is ${code(String(!safe))}, though it has several maintainers; \`/fix\` never changes it there`]));
+}
+
+/**
  * The fleet's consensus (see `consensus`), from the public repositories in `read` only: the report, its gist, and its summary are public, and so is what's derived from what it reads.
  * @type {(read: Read[]) => Consensus}
  */
@@ -116,19 +185,20 @@ export function fleetConsensus(read) {
 }
 
 /**
- * What `state`'s protection should be: the fleet's consensus (`agreed`), with what its account's defaults pin instead.
- * @type {(state: RepoState, agreed: Consensus) => Goal}
+ * What `state`'s protection should be: the fleet's consensus (`agreed`), with what its account's defaults pin instead; each of `held` (see `heldBy`) that they don't pin is left as it is, or, protecting its branch, set to its safe value (see `goalOf`).
+ * @type {(state: RepoState, agreed: Consensus, held?: ReadonlySet<Field>) => Goal}
  */
-export function goalFor(state, agreed) {
-	return goalOf(agreed, state.config.protection || {});
+export function goalFor(state, agreed, held = new Set()) {
+	return goalOf(agreed, state.config.protection || {}, held);
 }
 
 /**
- * How `state`'s protection, as `read`, differs from the fleet's; `null` when it doesn't, or can't have any (see `isUnavailable`).
+ * How `state`'s protection, as `read`, differs from the fleet's, leaving each of `held` (see `heldBy`) that its account's defaults don't pin as it is, or, protecting its branch, setting it to its safe value (see `goalFor`); `null` when it doesn't, or can't have any (see `isUnavailable`).
  * With a config error, it's only that: the error may be in what its account's defaults pin, so that checking it against the fleet's consensus instead could ask to undo what they pin.
- * @type {(read: Read, state: RepoState, agreed: Consensus) => Result | null}
+ * @type {(read: Read, state: RepoState, agreed: Consensus, held?: ReadonlySet<Field>) => Result | null}
  */
-export function checkRepo(read, state, agreed) {
+// eslint-disable-next-line max-params
+export function checkRepo(read, state, agreed, held = new Set()) {
 	const empty = {
 		repository: state.repository,
 		unprotected: false,
@@ -146,7 +216,7 @@ export function checkRepo(read, state, agreed) {
 	}
 	const {
 		unprotected, settings, checks,
-	} = plan(read.settings, goalFor(state, agreed), expectedChecks(state));
+	} = plan(read.settings, goalFor(state, agreed, held), expectedChecks(state));
 	return unprotected || settings.length + checks.length > 0 ? {
 		repository: state.repository,
 		unprotected,
@@ -177,11 +247,12 @@ export function kindsOf({
 
 /**
  * `checkRepo`, but a failure is only that repository's error, rather than the whole run's; a private repository's message is withheld (see `checkSafely` in `../drift/check.mjs`).
- * @type {(read: Read, state: RepoState, agreed: Consensus) => Result | null}
+ * @type {(read: Read, state: RepoState, agreed: Consensus, held?: ReadonlySet<Field>) => Result | null}
  */
-export function checkSafely(read, state, agreed) {
+// eslint-disable-next-line max-params
+export function checkSafely(read, state, agreed, held = new Set()) {
 	try {
-		return checkRepo(read, state, agreed);
+		return checkRepo(read, state, agreed, held);
 	} catch (error) {
 		return {
 			repository: state.repository,

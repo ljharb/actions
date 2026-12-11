@@ -91,6 +91,7 @@ Object.assign(requestDefaults, { retries: 0 });
  *   minimizeFails?: string[],
  *   protection?: Record<string, unknown>,
  *   protectionWriteError?: ErrorReply,
+ *   collaborators?: Record<string, unknown[] | ErrorReply>,
  *   branches?: Record<string, string[] | ErrorReply>,
  *   renamedBranches?: Record<string, Record<string, string>>,
  *   compare?: Record<string, { ahead_by: number, behind_by: number } | ErrorReply>,
@@ -106,6 +107,7 @@ Object.assign(requestDefaults, { retries: 0 });
 /*
  * `protection`, keyed by `owner/name`, is what reading a branch's protection there replies (unspecified, or `null`, a 404 saying it isn't protected): its protection, or an error; an array is what each read replies, in turn, its last one from then on.
  * Writing it replies with what was written, or fails with `protectionWriteError`.
+ * `collaborators`, keyed by `owner/name`, are the collaborators listing them there finds (unspecified, none), as many to a page as `per_page` asks, or an error.
  */
 /**
  * The token user's gists, listed 100 to a page (as `per_page` asks), most recently updated first, with the names of their `files`;
@@ -283,9 +285,10 @@ export function mockGitHub(scenario, record) {
 		scope.get(/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+$/),
 		scope.get(/^\/repos\/[^/]+\/[^/]+\/compare\/[^/?]+(?:\?.*)?$/),
 		scope.post(/^\/repos\/[^/]+\/[^/]+\/merge-upstream$/),
+		scope.get(/^\/repos\/[^/]+\/[^/]+\/collaborators(?:\?.*)?$/),
 	];
 
-	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist, readProtection, writeProtection, readBranch, compare, mergeUpstream] = interceptors;
+	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist, readProtection, writeProtection, readBranch, compare, mergeUpstream, listCollaborators] = interceptors;
 
 	installations.reply(handle(() => {
 		const reply = scenario.installations ?? [];
@@ -427,6 +430,26 @@ export function mockGitHub(scenario, record) {
 	writeProtection.reply(handle(({ body }) => {
 		const error = scenario.protectionWriteError;
 		return error ? [error.status, error.body ?? { message: 'error' }] : [200, body];
+	}));
+
+	listCollaborators.reply(handle(({ path }) => {
+		const [route, search] = path.split('?');
+		const repository = route.split('/').slice(2, 4).join('/');
+		const reply = scenario.collaborators?.[repository] ?? [];
+		if (isErrorReply(reply)) {
+			return [reply.status, reply.body ?? { message: 'error' }];
+		}
+		const query = new URLSearchParams(search);
+		const perPage = Number(query.get('per_page') ?? 30);
+		const page = Number(query.get('page') ?? 1);
+		query.set('page', String(page + 1));
+		/** @type {Record<string, string>} */
+		const headers = reply.length > page * perPage ? { link: `<https://api.github.com${route}?${query}>; rel="next"` } : {};
+		return [
+			200,
+			reply.slice((page - 1) * perPage, page * perPage),
+			headers,
+		];
 	}));
 
 	readBranch.reply(handle(({ path }) => {

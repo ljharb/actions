@@ -182,7 +182,7 @@ export function legend({ heading = true, report = 'workflows' } = {}) {
 			'',
 			`${protectionFields.map(code).join(', ')}.`,
 			'',
-			'Only the kinds of discrepancy given (any one of them) are fixed, in the repositories that match. A review setting is only fixed where reviews are required, and `strict` only where status checks are, unless the same command also requires them (eg, `reviews required_approving_review_count`, or `checks strict`). There’s no `/merge`, since there are no PRs. For example:',
+			'Only the kinds of discrepancy given (any one of them) are fixed, in the repositories that match. A review setting is only fixed where reviews are required, and `strict` only where status checks are, unless the same command also requires them (eg, `reviews required_approving_review_count`, or `checks strict`). On a repository with several maintainers, or whose maintainers couldn’t be read, `enforce_admins` and `allow_force_pushes` are never changed on a branch that’s protected, whatever the filters, and protecting one that isn’t enforces admins and blocks force pushes, unless its account’s defaults pin them: what the report warns about there is never fixed. There’s no `/merge`, since there are no PRs. For example:',
 			'',
 			'- `/dry-run fix owner/*`: what fixing everything in `owner`’s repositories would do',
 			'- `/fix owner/name checks`: add only the missing required checks, in only `owner/name`',
