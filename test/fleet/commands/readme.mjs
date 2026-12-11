@@ -102,7 +102,7 @@ function onNpmjsCom(text) {
  * The ways a README in these tests drifts from the fleet's, each from `canonical`:
  * - `heading`: only the heading, which has no version badge
  * - `links`: only a link definition, which points somewhere else
- * - `travis`: an obsolete Travis CI badge under the heading, with the definitions only it uses: so its badges, and its links
+ * - `travis`: an obsolete Travis CI badge under the heading, with the definitions only it uses: so its badges (fixing which removes those definitions too), but not its links
  * - `both`: the heading, and a link definition
  * - `headless`: no heading at all, so nothing for its badges to be under, and a link definition
  * @type {Record<string, (name: string, repository: string) => string>}
@@ -407,7 +407,7 @@ test('fleet/commands: `/dry-run fix` on the README drift report says what it wou
 		[
 			'| `ljharb/existing` | would update https://github.com/ljharb/existing/pull/4: the link definitions they use |',
 			'| `ljharb/heading` | would create a PR: the heading |',
-			'| `ljharb/travis` | would create a PR: the badges under it, the link definitions they use |',
+			'| `ljharb/travis` | would create a PR: the badges under it |',
 		],
 		{ dryRun: true },
 	);
@@ -537,7 +537,7 @@ test('fleet/commands: `/fix` on the README drift report fixes each repository in
 	t.equal(updated.body.title, title, 'the existing PR is retitled');
 	t.ok(updated.body.body.endsWith('\n\n- the link definitions they use'), 'and its body says what it fixes');
 	const [travis] = matching(requests, 'POST', /^\/repos\/ljharb\/travis\/pulls$/);
-	t.ok(travis.body.body.endsWith('\n\n- the badges under it\n- the link definitions they use'), 'an obsolete badge’s PR says it fixes the badges, and the definitions they use');
+	t.ok(travis.body.body.endsWith('\n\n- the badges under it'), 'an obsolete badge’s PR says it fixes the badges, which removes the definitions only it used (as the README above shows)');
 
 	['clean', 'unpublished', 'optedout'].forEach((n) => {
 		t.equal(remotes.tip(`ljharb/${n}`, `refs/heads/${readmeBranch}`), '', `ljharb/${n}: nothing is pushed`);
@@ -1139,7 +1139,7 @@ test('fleet/commands: on the README drift report, `/fix` renames a README npm re
 	t.equal(
 		renamed.body.body,
 		[
-			`This renames \`readme.md\`, which npm takes as the package’s README, to \`README.md\`, in a commit of its own, so that git always follows the rename, then writes its \`[package-url]\` definition on \`npmjs.com\`, as the fleet’s is (see [\`ljharb/actions\`’s README drift report](${serverURL}/ljharb/actions/tree/HEAD/fleet/readme)), as asked in [this comment](${commentURL}):`,
+			`This renames \`readme.md\`, which npm takes as the package’s README, to \`README.md\`, in a commit of its own, so that git always follows the rename, then writes its link definitions as the fleet’s are, which isn’t a discrepancy on its own, but is done whenever a README is changed (see [\`ljharb/actions\`’s README drift report](${serverURL}/ljharb/actions/tree/HEAD/fleet/readme)), as asked in [this comment](${commentURL}):`,
 			'',
 			'- renaming `readme.md` to `README.md`',
 		].join('\n'),
@@ -1185,6 +1185,29 @@ test('fleet/commands: on the README drift report, `/fix` that only renames a REA
 
 	t.deepEqual(remotes.log('ljharb/mixed', `main..${readmeBranch}`).map((l) => l.split('|')[2]), [title, renameTitle('readme.markdown')], 'with it on `npmjs.org`: the rename, then that');
 	t.equal(remotes.show('ljharb/mixed', readmeBranch, 'README.md'), onNpmjsCom(mixed(canonical('mixed', 'ljharb/mixed'))), 'changing only that line, so its mixed line endings are kept as they were');
+	t.end();
+});
+
+test('fleet/commands: on the README drift report, `/fix` leaves a README whose only differences aren’t discrepancies on their own as it is, even with `links`', (t) => {
+	const readme = canonical('variant', 'ljharb/variant')
+		.replace('[license-image]: https://', '[license-image]: http://')
+		.replace('[actions-url]: https://github.com/ljharb/variant/actions', '[actions-url]: https://github.com/ljharb/Variant')
+		.concat('[deps-url]: https://david-dm.org/ljharb/variant\n');
+	const all = specs(['variant'], 'clean', { readme });
+	['/fix ljharb/variant', '/fix ljharb/variant links'].forEach((line) => {
+		const remotes = remotesFor(t, all);
+		const { status, requests } = command(t, line, { github: githubFor(all), remotes });
+		t.equal(status, 0, `${line}: exits successfully`);
+		t.deepEqual(outcomeRows(requests), ['| `ljharb/variant` | nothing to fix |'], `${line}: it has nothing to fix`);
+		t.equal(remotes.tip('ljharb/variant', `refs/heads/${readmeBranch}`), '', `${line}: so nothing is pushed`);
+	});
+
+	const headingDrifted = { readme: readme.replace(/^# .*$/m, '# variant') };
+	const drifts = specs(['variant'], 'clean', headingDrifted);
+	const remotes = remotesFor(t, drifts);
+	const { status } = command(t, '/fix ljharb/variant heading', { github: githubFor(drifts), remotes });
+	t.equal(status, 0, 'with its heading drifted too, fixing the heading exits successfully');
+	t.equal(remotes.show('ljharb/variant', readmeBranch, 'README.md'), onNpmjsCom(canonical('variant', 'ljharb/variant')), 'and writes its definitions as the fleet’s are too');
 	t.end();
 });
 

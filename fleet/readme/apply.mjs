@@ -119,14 +119,14 @@ function prTitle(fixing, name) {
 }
 
 /**
- * What a PR that renames the README does after the rename, in its second commit, if it has one (`count` is how many it has): fixes what else drifted, or, with nothing else, writes its `[package-url]` on `npmjs.com` (see `fixedReadme`).
+ * What a PR that renames the README does after the rename, in its second commit, if it has one (`count` is how many it has): fixes what else drifted, or, with nothing else, writes its link definitions as the fleet's are, as `/fix` does whenever it changes a README (see `fixedReadme`).
  * @type {(fixes: boolean, count: number) => string}
  */
 function afterRename(fixes, count) {
 	if (fixes) {
 		return ', then makes its heading, the badges under it, and the link definitions they use match the fleet’s';
 	}
-	return count > 1 ? ', then writes its `[package-url]` definition on `npmjs.com`, as the fleet’s is' : '';
+	return count > 1 ? ', then writes its link definitions as the fleet’s are, which isn’t a discrepancy on its own, but is done whenever a README is changed' : '';
 }
 
 /** @type {(described: { fixing: Category[], skipped: Skip[], link: string, name: string, count: number }) => string} */

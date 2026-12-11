@@ -75,12 +75,42 @@ export function definitions({
 	];
 }
 
+// the definitions (see `definitions`) whose URLs have the repository in them, where its owner and name may be in any case (see `isVariant`)
+const repositoryLabels = new Set([
+	'npm-version-svg',
+	'codecov-image',
+	'codecov-url',
+	'actions-image',
+	'actions-url',
+]);
+
+// another way of writing a definition's URL (once it's on `https:`), only for that label, that isn't drift on its own (see `isVariant`): as it long was, on `npmjs.org`, rather than on `npmjs.com`; or the repository itself, rather than its `/actions` page
+/** @type {ReadonlyMap<string, (url: string) => string>} */
+const labelVariants = new Map([
+	['package-url', (url) => url.replace(/^https:\/\/npmjs\.org\//, 'https://npmjs.com/')],
+	['actions-url', (url) => url.replace(/^(?<root>https:\/\/github\.com\/[^/]+\/[^/]+?)\/?$/, '$<root>/actions')],
+]);
+
 /**
- * A `[package-url]` definition written as it long was, on `npmjs.org`, rather than on `npmjs.com` (as `definitions` has it): it's not drift, but whenever a README is fixed at all, it's written as `definitions` has it (see `withPackageURL`).
- * @type {(name: string) => string}
+ * Whether `line`, the definition of `label` (one of `definitions`, whose URL is `url`), is only another way of writing it, which isn't drift on its own, but is written as `definitions` has it whenever a README is changed at all (see `withCanonicalLinks`): written otherwise exactly as `definitions` has it, but on `http:` rather than `https:`, with its repository's owner or name (see `repositoryLabels`) in another case, or as `labelVariants` has it; or with any of those together.
+ * @type {(line: string, definition: [label: string, url: string], repository: string) => boolean}
  */
-function orgPackageLine(name) {
-	return `[package-url]: https://npmjs.org/package/${name}`;
+function isVariant(line, [label, url], repository) {
+	const prefix = `[${label}]: `;
+	if (!line.startsWith(prefix)) {
+		return false;
+	}
+	const secure = line.slice(prefix.length).replace(/^http:/, 'https:');
+	const actual = labelVariants.get(label)?.(secure) ?? secure;
+	const at = repositoryLabels.has(label) ? url.indexOf(repository) : -1;
+	if (at < 0) {
+		return actual === url;
+	}
+	const end = at + repository.length;
+	return actual.length === url.length
+		&& actual.slice(0, at) === url.slice(0, at)
+		&& actual.slice(end) === url.slice(end)
+		&& actual.slice(at, end).toLowerCase() === repository.toLowerCase();
 }
 
 /** @type {(name: string) => string} */
@@ -301,7 +331,7 @@ export function kindOf(url) {
 }
 
 /**
- * Whether `url` is one a badge (of any kind but `extra`), or where one links to (eg, a package's page on npm), would have: an unused definition of one is a badge's leftover, which fixing the links removes.
+ * Whether `url` is one a badge (of any kind but `extra`), or where one links to (eg, a package's page on npm), would have: an unused definition of one is a badge's leftover, which isn't drift on its own, but is removed whenever the README is changed (see `withCanonicalLinks`).
  * @type {(url: string) => boolean}
  */
 function isBadgeURL(url) {
@@ -443,8 +473,33 @@ function headerLabels({
 }
 
 /**
- * Of `parsed`, the definitions that are wrong (`replace`: a line to rewrite), missing (`add`), and the lines of those nothing uses any more that the original heading and badges used, or that are a badge's (see `isBadgeURL`) (`remove`), against `identity`'s.
- * @type {(parsed: Parsed, identity: Identity, used: Set<string>) => { replace: Map<number, string>, add: string[], remove: Set<number> }}
+ * Of a README's definitions, those that are wrong (`replace`: a line to rewrite), missing (`add`), and the lines of those nothing uses any more that the original heading and badges used, or that are a badge's (see `isBadgeURL`) (`remove`); and, of those, the ones that aren't drift on their own (see `drifts`), but are only changed along with something else (see `withCanonicalLinks`): the lines to rewrite that are only another way of writing them (`variants`: see `isVariant`), and the lines to remove because nothing uses them (`unused`).
+ * @typedef {{
+ *   replace: Map<number, string>,
+ *   add: string[],
+ *   remove: Set<number>,
+ *   variants: Map<number, string>,
+ *   unused: Set<number>,
+ * }} Changes
+ */
+
+/**
+ * Whether `changes` has any that are drift on their own: anything to add, or to rewrite or remove, that isn't only another way of writing it, or unused.
+ * @type {(changes: Changes) => boolean}
+ */
+function drifts({
+	replace,
+	add,
+	remove,
+	variants,
+	unused,
+}) {
+	return add.length > 0 || replace.size > variants.size || remove.size > unused.size;
+}
+
+/**
+ * Of `parsed`, its definitions' changes (see `Changes`), against `identity`'s, where `used` are the labels the original heading and badges used.
+ * @type {(parsed: Parsed, identity: Identity, used: Set<string>) => Changes}
  */
 function definitionChanges(parsed, identity, used) {
 	/** @type {Map<number, string>} */
@@ -453,15 +508,24 @@ function definitionChanges(parsed, identity, used) {
 	const add = [];
 	/** @type {Set<number>} */
 	const remove = new Set();
+	/** @type {Map<number, string>} */
+	const variants = new Map();
+	/** @type {Set<number>} */
+	const unused = new Set();
 	const wanted = definitions(identity);
 	wanted.forEach(([label, url]) => {
 		const line = `[${label}]: ${url}`;
 		const found = parsed.definitions.get(label);
-		if (!found) {
+		if (found) {
+			const current = parsed.lines[found.index].trimEnd();
+			if (current !== line) {
+				replace.set(found.index, line);
+				if (isVariant(current, [label, url], identity.repository)) {
+					variants.set(found.index, line);
+				}
+			}
+		} else {
 			add.push(line);
-			// one on `npmjs.org` is accepted as it is, until something else is fixed (see `fixReadme`)
-		} else if (parsed.lines[found.index].trimEnd() !== line && (label !== 'package-url' || parsed.lines[found.index].trimEnd() !== orgPackageLine(identity.name))) {
-			replace.set(found.index, line);
 		}
 		// its title, on the next line, is part of what's replaced
 		if (found && parsed.titled.has(found.index)) {
@@ -471,24 +535,27 @@ function definitionChanges(parsed, identity, used) {
 	const kept = new Set(wanted.map(([label]) => label));
 	/** @type {(i: number) => boolean} */
 	const skip = (i) => parsed.definitionLines.has(i) || parsed.titled.has(i - 1) || parsed.inFence[i];
-	const unused = new Set(Array.from(parsed.definitions.values()).filter((d) => isBadgeURL(d.url)).map((d) => d.label).concat(Array.from(used)));
-	unused.forEach((label) => {
+	const leftovers = new Set(Array.from(parsed.definitions.values()).filter((d) => isBadgeURL(d.url)).map((d) => d.label).concat(Array.from(used)));
+	leftovers.forEach((label) => {
 		if (parsed.definitions.has(label) && !kept.has(label) && !referenced(parsed.lines, skip, label)) {
 			// every definition of it, not just the first, with its title
 			parsed.definitionLines.forEach((defined, i) => {
 				if (defined === label) {
-					remove.add(i);
+					unused.add(i);
 					if (parsed.titled.has(i)) {
-						remove.add(i + 1);
+						unused.add(i + 1);
 					}
 				}
 			});
 		}
 	});
+	unused.forEach((i) => remove.add(i));
 	return {
 		replace,
 		add,
 		remove,
+		variants,
+		unused,
 	};
 }
 
@@ -544,14 +611,13 @@ function trimEnd(lines) {
 
 /**
  * `parsed`, with its definitions fixed (see `definitionChanges`): a missing one is added after the last one that's kept (and its title); or, when there's none, at the end, after a blank line, but before a fenced code block that's never closed, which would otherwise hide it.
- * @type {(parsed: Parsed, identity: Identity, used: Set<string>) => Parsed}
+ * @type {(parsed: Parsed, changes: Changes) => Parsed}
  */
-function withLinks(parsed, identity, used) {
-	const {
-		replace,
-		add,
-		remove,
-	} = definitionChanges(parsed, identity, used);
+function withLinks(parsed, {
+	replace,
+	add,
+	remove,
+}) {
 	const last = Math.max(-1, ...Array.from(parsed.definitionLines.keys()).filter((i) => !remove.has(i)));
 	const insertAfter = parsed.titled.has(last) ? last + 1 : last;
 	/** @type {string[]} */
@@ -584,25 +650,29 @@ function withLinks(parsed, identity, used) {
 }
 
 /**
- * `text`, with its `[package-url]` definition, when it's on `npmjs.org` (see `orgPackageLine`), written as `definitions` has it: only that line, where it is, so that nothing else (eg, mixed line endings, which `serialize` would make all `\n`s) changes.
- * @type {(text: string, identity: Identity) => string}
+ * `text`, with the changes to its definitions that aren't drift on their own (see `Changes`) made, where `used` are the labels the original heading and badges used: each definition that's only another way of writing it, written as `definitions` has it, and each that nothing uses (with its title) removed. Only those lines change, where they are, so that nothing else (eg, mixed line endings, which `serialize` would make all `\n`s, or trailing whitespace) does.
+ * @type {(text: string, identity: Identity, used: Set<string>) => string}
  */
-function withPackageURL(text, identity) {
+function withCanonicalLinks(text, identity, used) {
 	const parsed = parse(text);
-	const found = parsed.definitions.get('package-url');
-	const org = orgPackageLine(identity.name);
-	if (!found || parsed.lines[found.index].trimEnd() !== org) {
-		return text;
-	}
+	const { variants, unused } = definitionChanges(parsed, identity, used);
 	// each line with its own ending, as `parse` splits them
-	const lines = text.split(/(?<=\n)/);
-	lines[found.index] = lines[found.index].replace(org, () => `[package-url]: ${packageURL(identity.name)}`);
-	return lines.join('');
+	const lines = (parsed.bom ? text.slice(bom.length) : text).split(/(?<=\n)/).flatMap((line, i) => {
+		if (unused.has(i)) {
+			return [];
+		}
+		const variant = variants.get(i);
+		// with any trailing whitespace it had
+		return [variant === undefined ? line : `${variant}${line.slice(line.trimEnd().length)}`];
+	});
+	const joined = lines.join('');
+	// a last line that's removed had no line ending, so neither does the one that's now last
+	return `${parsed.bom ? bom : ''}${!parsed.finalNewline && unused.has(parsed.lines.length - 1) ? joined.replace(/\r?\n$/, '') : joined}`;
 }
 
 /**
  * `text`, with what's in `only` (every category, when it's unspecified) made to match `identity`'s, and what couldn't be (`skipped`).
- * Each step works on what the one before it left: so the definitions that the heading and badges used before (and that nothing uses after) are removed only when those were fixed too; but a badge's leftover definition nothing uses is removed whenever the links are fixed. Whenever anything is fixed at all, whatever `only` has, a `[package-url]` definition on `npmjs.org` is written on `npmjs.com` too (see `withPackageURL`); when nothing else is, it's left as it is, since it's not drift.
+ * Each step works on what the one before it left; the links are only fixed when their definitions drift on their own (see `drifts`). Whenever anything is changed at all, whatever `only` has, the changes to the definitions that aren't drift on their own are made too (see `withCanonicalLinks`): so fixing the heading and badges also removes the definitions that only the old ones used (and that nothing uses after), and any badge's leftover definition nothing uses, and writes each definition that's only another way of writing it (see `isVariant`) as `definitions` has it; when nothing else is changed, they're left as they are, since they're not drift.
  * @type {(text: string, identity: Identity, only?: Set<Category>) => Fixed}
  */
 export function fixReadme(text, identity, only) {
@@ -611,6 +681,7 @@ export function fixReadme(text, identity, only) {
 	/** @type {Skip[]} */
 	const skipped = [];
 	const original = parse(text);
+	const used = headerLabels(original);
 	let parsed = wants('heading') ? withHeading(original, identity) : original;
 	if (wants('badges')) {
 		if (parsed.heading < 0) {
@@ -620,19 +691,31 @@ export function fixReadme(text, identity, only) {
 		}
 	}
 	if (wants('links')) {
-		parsed = withLinks(parsed, identity, headerLabels(original));
+		const changes = definitionChanges(parsed, identity, used);
+		if (drifts(changes)) {
+			parsed = withLinks(parsed, changes);
+		}
 	}
 	const fixed = serialize(parsed);
-	return { text: fixed === text ? text : withPackageURL(fixed, identity), skipped };
+	return { text: fixed === text ? text : withCanonicalLinks(fixed, identity, used), skipped };
 }
 
 /**
- * What `/fix` makes a README's text when it fixes `fixing` (see `drift`): with those of them that are in its text fixed (see `fixReadme`); or, when that's only its file name, only with a `[package-url]` definition on `npmjs.org` written on `npmjs.com` (see `withPackageURL`), since renaming it is fixing it.
+ * What `/fix` makes a README's text when it fixes `fixing` (see `drift`): with those of them that are in its text fixed (see `fixReadme`); or, when that's only its file name, only with the changes to its definitions that aren't drift on their own made (see `withCanonicalLinks`), since renaming it is changing it.
  * @type {(text: string, identity: Identity, fixing: Category[]) => Fixed}
  */
 export function fixedReadme(text, identity, fixing) {
 	const content = fixing.filter((c) => c !== 'filename');
-	return content.length > 0 ? fixReadme(text, identity, new Set(content)) : { text: withPackageURL(text, identity), skipped: [] };
+	return content.length > 0 ? fixReadme(text, identity, new Set(content)) : { text: withCanonicalLinks(text, identity, new Set()), skipped: [] };
+}
+
+/**
+ * Whether changing a README at all (see `fixReadme`) also makes changes to its definitions that aren't drift on their own (see `withCanonicalLinks`).
+ * @type {(text: string, identity: Identity) => boolean}
+ */
+export function normalizes(text, identity) {
+	const { variants, unused } = definitionChanges(parse(text), identity, new Set());
+	return variants.size + unused.size > 0;
 }
 
 /**
@@ -652,14 +735,8 @@ export function drift(text, identity, name = readmePath) {
 	if (parsed.heading < 0 || !sameLines(parsed.lines.slice(parsed.headingEnd + 1, parsed.blockEnd), expectedBlock(parsed)) || runsOn(parsed)) {
 		found.push('badges');
 	}
-	// the definitions the heading and badges use only once those are fixed, which is when what they no longer use can be told
-	const settled = parse(fixReadme(text, identity, new Set(['heading', 'badges'])).text);
-	const {
-		replace,
-		add,
-		remove,
-	} = definitionChanges(settled, identity, headerLabels(parsed));
-	if (replace.size + add.length + remove.size > 0) {
+	// only what fixing the links alone would change, with the heading and badges as they are: what fixing those would change in the definitions (removing those only the old ones used) is part of fixing them
+	if (drifts(definitionChanges(parsed, identity, headerLabels(parsed)))) {
 		found.push('links');
 	}
 	return found;

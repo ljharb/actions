@@ -6,13 +6,14 @@ import { exec } from '../lib/exec.mjs';
 import {
 	drift,
 	fixedReadme,
+	normalizes,
 	readmePath,
 } from './readme.mjs';
 
 /** @import { RepoState } from '../lib/app.mjs' */
 /** @import { Category, Identity } from './readme.mjs' */
-// `readme` is the README's file name, when it isn't `README.md` (see `npmReadme`)
-/** @typedef {{ repository: string, readme?: string, drifted: Category[], diff: string, error: string | null }} Result */
+// `readme` is the README's file name, when it isn't `README.md` (see `npmReadme`); `normalized`, when its diff also has changes to its definitions that aren't drift on their own, which `/fix` makes only because it changes the README anyway (see `normalizes`)
+/** @typedef {{ repository: string, readme?: string, drifted: Category[], diff: string, normalized?: true, error: string | null }} Result */
 
 // the actual side is labelled with the file it's in, which may not be `README.md` (see `npmReadme`)
 /** @type {(name: string, actual: string, expected: string) => string} */
@@ -136,12 +137,14 @@ export function checkReadme(state) {
 	if (drifted.length === 0) {
 		return error ? { ...empty, error } : null;
 	}
+	// against what an unfiltered `/fix` writes, which fixes exactly what drifted
+	const diff = unifiedDiff(state.readmeName, state.readme, fixedReadme(state.readme, known.identity, drifted).text);
 	return {
 		repository: state.repository,
 		...state.readmeName === readmePath ? {} : { readme: state.readmeName },
 		drifted,
-		// against what an unfiltered `/fix` writes, which fixes exactly what drifted
-		diff: unifiedDiff(state.readmeName, state.readme, fixedReadme(state.readme, known.identity, drifted).text),
+		diff,
+		...diff !== '' && normalizes(state.readme, known.identity) ? { normalized: true } : {},
 		error,
 	};
 }

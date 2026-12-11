@@ -191,9 +191,10 @@ test('checkReadme: a drifted README', (t) => {
 		'[![Downloads][downloads-image]][downloads-url]\n[![dependency status][deps-svg]][deps-url]\n',
 	).replace(/\n$/, '\n[deps-svg]: https://david-dm.org/ljharb/repo.svg\n[deps-url]: https://david-dm.org/ljharb/repo\n');
 	const removed = present(checkReadme(state({ readme: obsolete })));
-	t.deepEqual(removed.drifted, ['badges', 'links'], 'an obsolete badge, and the definitions only it used, are drift');
+	t.deepEqual(removed.drifted, ['badges'], 'an obsolete badge is drift, but the definitions only it uses aren’t link drift on their own');
 	t.match(removed.diff, /^-\[!\[dependency status\]\[deps-svg\]\]\[deps-url\]$/m, 'which the diff removes');
-	t.match(removed.diff, /^-\[deps-url\]: https:\/\/david-dm\.org\/ljharb\/repo$/m, 'with its definitions');
+	t.match(removed.diff, /^-\[deps-url\]: https:\/\/david-dm\.org\/ljharb\/repo$/m, 'with its definitions, as fixing the badges does');
+	t.notOk('normalized' in removed, 'which are part of fixing it, so the diff isn’t marked');
 
 	t.end();
 });
@@ -262,6 +263,32 @@ test('checkReadme: a README whose only discrepancy is its file name is diffed ag
 		['-[package-url]: https://npmjs.org/package/pkg', '+[package-url]: https://npmjs.com/package/pkg'],
 		'but its diff is that definition, written on `npmjs.com`, as `/fix` writes it when it renames it, and nothing else',
 	);
+	t.equal(relinked.normalized, true, 'which is marked as not a discrepancy on its own');
+	t.notOk('normalized' in present(checkReadme(state({ readmeName: 'readme.md', readme: mixed }))), 'unlike an empty diff');
+
+	t.end();
+});
+
+test('checkReadme: a diff is marked when it has changes to definitions that aren’t discrepancies on their own', (t) => {
+	const heading = canonical.replace('# pkg <sup>', '# old-name <sup>');
+	const plain = present(checkReadme(state({ readme: heading })));
+	t.deepEqual(plain.drifted, ['heading'], 'a drifted heading is a discrepancy');
+	t.notOk('normalized' in plain, 'and its diff, which has nothing else, isn’t marked');
+
+	[
+		['[package-url]: https://npmjs.com/package/pkg', '[package-url]: https://npmjs.org/package/pkg', 'its `[package-url]` on `npmjs.org`'],
+		['[license-image]: https://img.shields.io/npm/l/pkg.svg', '[license-image]: http://img.shields.io/npm/l/pkg.svg', 'a definition on `http:`'],
+		['[codecov-url]: https://app.codecov.io/gh/ljharb/repo/', '[codecov-url]: https://app.codecov.io/gh/LJHarb/Repo/', 'its repository in another case'],
+		['[actions-url]: https://github.com/ljharb/repo/actions', '[actions-url]: https://github.com/ljharb/repo', 'its `[actions-url]` on the repository itself'],
+		['[actions-url]: https://github.com/ljharb/repo/actions\n', '[actions-url]: https://github.com/ljharb/repo/actions\n[deps-url]: https://david-dm.org/ljharb/repo\n', 'a badge’s unused leftover definition'],
+	].forEach(([line, variant, what]) => {
+		const text = canonical.replace(line, variant);
+		t.equal(checkReadme(state({ readme: text })), null, `with ${what}, and nothing else, it has no discrepancies`);
+		const result = present(checkReadme(state({ readme: text.replace('# pkg <sup>', '# old-name <sup>') })));
+		t.deepEqual(result.drifted, ['heading'], `with ${what}, and its heading drifted, only its heading drifted`);
+		t.equal(result.normalized, true, `with ${what}, its diff, which has that too, is marked`);
+		t.ok(result.diff.split('\n').includes(`-${variant.trimEnd().split('\n').at(-1)}`), `with ${what}, its diff has it`);
+	});
 
 	t.end();
 });

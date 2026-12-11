@@ -28,6 +28,9 @@ function readmeLink(repository, name) {
 	return fileLink(`${serverURL}/${repository}/blob/HEAD/${encodeURIComponent(name)}`, repository);
 }
 
+// under a diff with changes to definitions that aren't drift on their own (see `normalized` in `check.mjs`), so that they aren't taken for discrepancies
+const normalizedNote = 'Some of this diff isn’t a discrepancy on its own, but is what <code>/fix</code> writes whenever it changes a README: link definitions written as the fleet’s are (eg, a <code>[package-url]</code> on <code>npmjs.org</code> moved to <code>npmjs.com</code>, an <code>http:</code> URL on <code>https:</code>, a repository’s name in its own case, or an <code>[actions-url]</code> on its <code>/actions</code> page), or unused definitions a badge left behind removed.';
+
 // GitHub renders a fenced block inside HTML only with blank lines around it
 /** @type {(result: Result) => string} */
 function row({
@@ -35,6 +38,7 @@ function row({
 	readme = readmePath,
 	drifted,
 	diff,
+	normalized,
 	error,
 }) {
 	return [
@@ -42,7 +46,7 @@ function row({
 		`<td>\n${list(drifted.map((c) => `<code>${c}</code>`))}\n</td>`,
 		`<td>\n${diff ? [
 			'<details><summary>diff</summary>', '', fence(diff, 'diff'), '', '</details>',
-		].join('\n') : ''}\n</td>`,
+		].concat(normalized ? ['', normalizedNote] : []).join('\n') : ''}\n</td>`,
 		`<td>\n${error ? `<code>${inline(error)}</code>` : ''}\n</td></tr>`,
 	].join('');
 }

@@ -9,6 +9,7 @@ import {
 	headingFor,
 	isCategory,
 	kindOf,
+	normalizes,
 	npmBadge,
 	npmReadme,
 	readmePath,
@@ -502,19 +503,17 @@ test('readme: on a line that mixes obsolete and extra badges, only the extra one
 		'[dev-deps-svg]: https://david-dm.org/ljharb/foo/dev-status.svg',
 		'[dev-deps-url]: https://david-dm.org/ljharb/foo#info=devDependencies',
 	].join('\n').concat('\n'));
-	t.deepEqual(drift(text, identity), ['badges', 'links'], 'the obsolete badges are badge drift, and their definitions link drift');
-	t.equal(
-		fixReadme(text, identity).text,
-		canonical({
-			extra: ['[![CII Best Practices][cii-image]][cii-url]'],
-			defs: [
-				...definitionLines(),
-				'[cii-image]: https://bestpractices.coreinfrastructure.org/projects/1234/badge',
-				'[cii-url]: https://bestpractices.coreinfrastructure.org/projects/1234',
-			],
-		}),
-		'fixing it keeps only the extra badge, on its own line, and only its definitions',
-	);
+	t.deepEqual(drift(text, identity), ['badges'], 'the obsolete badges are badge drift, and their definitions, which only they use, aren’t link drift on their own');
+	const expected = canonical({
+		extra: ['[![CII Best Practices][cii-image]][cii-url]'],
+		defs: [
+			...definitionLines(),
+			'[cii-image]: https://bestpractices.coreinfrastructure.org/projects/1234/badge',
+			'[cii-url]: https://bestpractices.coreinfrastructure.org/projects/1234',
+		],
+	});
+	t.equal(fixReadme(text, identity).text, expected, 'fixing it keeps only the extra badge, on its own line, and only its definitions');
+	t.equal(fixedReadme(text, identity, drift(text, identity)).text, expected, 'as does fixing only what drifts, the badges, which removes the definitions only they used');
 	t.end();
 });
 
@@ -752,7 +751,7 @@ test('readme: labels are matched case-insensitively', (t) => {
 
 	const obsoleteUpper = fixture('uppercase obsolete label', canonical({ defs: [...definitionLines(), '[deps-svg]: https://david-dm.org/ljharb/foo.svg', '[deps-url]: https://david-dm.org/ljharb/foo'] })
 		.replace(`${standardBadges[3]}\n`, `${standardBadges[3]}\n[![dependency status][DEPS-SVG]][Deps-Url]\n`));
-	t.deepEqual(drift(obsoleteUpper, identity), ['badges', 'links'], 'an obsolete badge referencing its definitions in another case is found');
+	t.deepEqual(drift(obsoleteUpper, identity), ['badges'], 'an obsolete badge referencing its definitions in another case is found');
 	t.equal(fixReadme(obsoleteUpper, identity).text, canonical(), 'fixing it removes the badge and its definitions');
 
 	const spaced = fixture('label with spaces', canonical({ defs: [...definitionLines(), '[my   Badge]: https://example.com/b.svg'] })
@@ -930,14 +929,13 @@ test('readme: fixing only the badges of a README with an extra badge on its titl
 test('readme: a collapsed-reference badge’s label is its alt text', (t) => {
 	const collapsed = fixture('collapsed-reference obsolete badge', canonical({ defs: [...definitionLines(), '[deps]: https://david-dm.org/ljharb/foo.svg', '[deps-url]: https://david-dm.org/ljharb/foo'] })
 		.replace(`${standardBadges[3]}\n`, `${standardBadges[3]}\n[![deps][]][deps-url]\n`));
-	t.deepEqual(drift(collapsed, identity), ['badges', 'links'], 'an obsolete badge whose image is a collapsed reference is told by its alt text’s definition');
+	t.deepEqual(drift(collapsed, identity), ['badges'], 'an obsolete badge whose image is a collapsed reference is told by its alt text’s definition');
 	const fixed = fixReadme(collapsed, identity).text;
 	t.equal(fixed, canonical(), 'fixing it removes the badge, and its image’s definition (labeled by its alt text) with its link’s');
 	t.equal(definitionCount(fixed, 'deps'), 0, 'the `[deps]` definition is gone');
 
-	const staged = fixReadme(collapsed, identity, only('heading', 'badges')).text;
-	t.deepEqual(drift(staged, identity), ['links'], 'fixing the badges first leaves its definitions as link drift');
-	t.equal(fixReadme(staged, identity, only('links')).text, canonical(), 'which fixing the links then removes');
+	t.equal(fixReadme(collapsed, identity, only('badges')).text, canonical(), 'fixing only the badges removes its definitions too, since nothing uses them any more');
+	t.equal(fixReadme(collapsed, identity, only('links')).text, collapsed, 'but fixing only the links, which the badge still uses, changes nothing');
 	t.end();
 });
 
@@ -953,11 +951,14 @@ test('readme: a definition’s title on the next line is part of it', (t) => {
 	});
 
 	const obsolete = fixture('obsolete definition with a title on the next line', canonical({ defs: [...definitionLines(), '[deps-svg]: https://david-dm.org/ljharb/foo.svg', '  "dependencies"', '[cii-url]: https://example.com/cii'], body: ['A description of foo, [cii][cii-url].'] }));
-	t.deepEqual(drift(obsolete, identity), ['links'], 'an unused badge definition with a title is link drift');
+	t.deepEqual(drift(obsolete, identity), [], 'an unused badge definition with a title is not drift on its own');
+	t.equal(fixReadme(obsolete, identity).text, obsolete, 'so fixing it changes nothing');
+	const obsoleteHeading = fixture('obsolete definition with a title on the next line, heading drifted', obsolete.replace(headingFor('foo'), '# foo'));
+	t.deepEqual(drift(obsoleteHeading, identity), ['heading'], 'with the heading drifted, only the heading drifts');
 	t.equal(
-		fixReadme(obsolete, identity).text,
+		fixReadme(obsoleteHeading, identity, only('heading')).text,
 		canonical({ defs: [...definitionLines(), '[cii-url]: https://example.com/cii'], body: ['A description of foo, [cii][cii-url].'] }),
-		'fixing it removes the definition along with its title',
+		'and fixing it also removes the definition along with its title',
 	);
 
 	const defs = definitionLines();
@@ -975,7 +976,7 @@ test('readme: a definition’s title on the next line is part of it', (t) => {
 	t.end();
 });
 
-test('readme: a badge’s unused leftover definitions are removed whenever the links are fixed', (t) => {
+test('readme: a badge’s unused leftover definitions aren’t drift on their own, but are removed whenever anything else is fixed', (t) => {
 	const leftovers = [
 		'[deps-svg]: https://david-dm.org/ljharb/foo.svg',
 		'[deps-url]: https://david-dm.org/ljharb/foo',
@@ -992,23 +993,42 @@ test('readme: a badge’s unused leftover definitions are removed whenever the l
 	const kept = ['[other]: https://example.com', '[repo]: https://github.com/ljharb/foo', '[workflow]: https://github.com/ljharb/foo/actions/workflows/node.yml'];
 	const body = ['A description of foo, [elsewhere][other], [the repo][repo], [a workflow][workflow].'];
 	const text = fixture('a badge’s leftover definitions', canonical({ body, defs: [...definitionLines(), ...leftovers, ...kept] }));
-	t.deepEqual(drift(text, identity), ['links'], 'a canonical header with leftover definitions of badges nothing uses is only link drift');
+	t.deepEqual(drift(text, identity), [], 'a canonical header with leftover definitions of badges nothing uses is not drift on its own');
 	categories.forEach((c) => {
-		const once = fixReadme(text, identity, only(c)).text;
-		t.equal(once, c === 'links' ? canonical({ body, defs: [...definitionLines(), ...kept] }) : text, `fixing only \`${c}\` ${c === 'links' ? 'removes them, keeping definitions that aren’t a badge’s' : 'changes nothing'}`);
+		t.equal(fixReadme(text, identity, only(c)).text, text, `so fixing only \`${c}\` changes nothing`);
+	});
+	const expected = canonical({ body, defs: [...definitionLines(), ...kept] });
+	t.equal(fixedReadme(text, identity, ['filename']).text, expected, 'but renaming it removes them, keeping definitions that aren’t a badge’s');
+
+	/** @type {[Exclude<Category, 'filename'>, string][]} */
+	const others = [
+		['heading', text.replace(headingFor('foo'), '# foo')],
+		['badges', text.replace(`${standardBadges[1]}\n`, '')],
+		['links', text.replace('[license-url]: LICENSE\n', '[license-url]: LICENSE.md\n')],
+	];
+	others.forEach(([c, other]) => {
+		fixture(`a badge’s leftover definitions, ${c} drifted`, other);
+		t.deepEqual(drift(other, identity), [c], `with the ${c} drifted, only the ${c} drift`);
+		const once = fixReadme(other, identity, only(c)).text;
+		t.equal(once, expected, `and fixing only \`${c}\` removes them too, keeping definitions that aren’t a badge’s`);
 		t.equal(fixReadme(once, identity, only(c)).text, once, `and fixing only \`${c}\` again changes nothing`);
 	});
 
-	const referenced = fixture('a badge’s leftover definition still referenced', canonical({ body: ['A description of foo, [on npm][npm-url].'], defs: [...definitionLines(), '[npm-url]: https://npmjs.org/package/foo', '[deps-url]: https://david-dm.org/ljharb/foo'] }));
+	const referenced = fixture('a badge’s leftover definition still referenced', canonical({ body: ['A description of foo, [on npm][npm-url].'], defs: [...definitionLines(), '[npm-url]: https://npmjs.org/package/foo', '[deps-url]: https://david-dm.org/ljharb/foo'] }).replace(headingFor('foo'), '# foo'));
 	t.equal(
-		fixReadme(referenced, identity, only('links')).text,
+		fixReadme(referenced, identity, only('heading')).text,
 		canonical({ body: ['A description of foo, [on npm][npm-url].'], defs: [...definitionLines(), '[npm-url]: https://npmjs.org/package/foo'] }),
 		'one still referenced is kept',
 	);
+
+	const last = '[deps-url]: https://david-dm.org/ljharb/foo';
+	const noFinalNewline = `${canonical()}${last}`;
+	t.equal(fixedReadme(noFinalNewline, identity, ['filename']).text, canonical().slice(0, -1), 'one on the last line, with no final newline, leaves none after the line before it');
+	t.equal(fixedReadme(last, identity, ['filename']).text, '', 'nor anything at all, when it’s the only line');
 	t.end();
 });
 
-test('readme: fixing the heading and badges, and then, separately, the links, removes the old badges’ definitions', (t) => {
+test('readme: fixing the heading and badges removes the old badges’ definitions, which aren’t link drift on their own', (t) => {
 	const text = fixture('david-dm badges, fixed in stages', [
 		'# foo',
 		'',
@@ -1024,23 +1044,15 @@ test('readme: fixing the heading and badges, and then, separately, the links, re
 		'[dev-deps-svg]: https://david-dm.org/ljharb/foo/dev-status.svg',
 		'[dev-deps-url]: https://david-dm.org/ljharb/foo#info=devDependencies',
 	].join('\n').concat('\n'));
-	t.deepEqual(drift(text, identity), ['heading', 'badges', 'links'], 'every category drifts');
+	t.deepEqual(drift(text, identity), ['heading', 'badges'], 'the heading and badges drift, but the links don’t: fixing them alone, with the old badges as they are, would change nothing');
+	t.equal(fixReadme(text, identity, only('links')).text, text, 'and fixing only the links changes nothing');
 
-	const first = fixReadme(text, identity, only('heading', 'badges'));
-	t.deepEqual(first.skipped, [], 'the first step skips nothing');
-	t.equal(first.text, `${canonical().trimEnd()}\n${[
-		'[deps-svg]: https://david-dm.org/ljharb/foo.svg',
-		'[deps-url]: https://david-dm.org/ljharb/foo',
-		'[dev-deps-svg]: https://david-dm.org/ljharb/foo/dev-status.svg',
-		'[dev-deps-url]: https://david-dm.org/ljharb/foo#info=devDependencies',
-	].join('\n')}\n`, 'the first step fixes the header, leaving the david-dm definitions');
-	t.deepEqual(drift(first.text, identity), ['links'], 'between the steps, those leftover definitions are link drift');
-
-	const second = fixReadme(first.text, identity, only('links'));
-	t.deepEqual(second, { text: canonical(), skipped: [] }, 'the second step, which no longer sees the old badges, still removes them');
-	t.deepEqual(drift(second.text, identity), [], 'leaving no drift');
-	t.equal(fixReadme(second.text, identity).text, second.text, 'and fixing it again changes nothing');
-	t.equal(fixReadme(text, identity).text, second.text, 'the same as fixing everything at once');
+	const fixed = fixReadme(text, identity, only('heading', 'badges'));
+	t.deepEqual(fixed, { text: canonical(), skipped: [] }, 'fixing the heading and badges also removes the david-dm definitions only the old badges used');
+	t.deepEqual(drift(fixed.text, identity), [], 'leaving no drift');
+	t.equal(fixReadme(fixed.text, identity).text, fixed.text, 'and fixing it again changes nothing');
+	t.equal(fixReadme(text, identity).text, fixed.text, 'the same as fixing everything at once');
+	t.equal(fixReadme(text, identity, only('badges')).text, fixed.text.replace(headingFor('foo'), '# foo'), 'fixing only the badges removes them too, since only the old badges used them');
 	t.end();
 });
 
@@ -1116,7 +1128,6 @@ test('readme: the npm link is on npmjs.com, but one on npmjs.org is not drift', 
 
 test('readme: any other npm link is drift, and fixing it writes npmjs.com', (t) => {
 	[
-		['http://npmjs.org/package/foo', 'over http'],
 		['https://www.npmjs.org/package/foo', 'on www.npmjs.org'],
 		['https://www.npmjs.com/package/foo', 'on www.npmjs.com'],
 		['https://npmjs.org/package/bar', 'of another package, on npmjs.org'],
@@ -1191,8 +1202,88 @@ test('readme: fixing anything else writes an npm link on npmjs.org on npmjs.com'
 	t.equal(fixReadme(fencedOrg, identity, only('heading')).text, canonical({ defs: definitionLines().slice(1).concat('```', orgLine, '```') }), 'one in fenced code isn’t a definition, and is left as it is');
 
 	const leftover = fixture('npm link on npmjs.org, and a leftover one under another label', org.concat('[npm-url]: https://npmjs.org/package/foo\n'));
-	t.deepEqual(drift(leftover, identity), ['links'], 'an unused definition of the package’s npmjs.org page under another label is still a badge’s leftover, and link drift');
-	t.equal(fixReadme(leftover, identity).text, canonical(), 'fixing it removes that, and writes the npm link on npmjs.com');
+	t.deepEqual(drift(leftover, identity), [], 'an unused definition of the package’s npmjs.org page under another label is still a badge’s leftover, which isn’t drift on its own');
+	const leftoverHeading = fixture('npm link on npmjs.org, and a leftover one under another label, heading drifted', leftover.replace(headingFor('foo'), '# foo'));
+	t.equal(fixReadme(leftoverHeading, identity, only('heading')).text, canonical(), 'fixing anything else removes that, and writes the npm link on npmjs.com');
+	t.end();
+});
+
+// each a definition as it should be, and another way of writing it, which isn't drift on its own
+/** @type {[what: string, line: string, variant: string][]} */
+const linkVariants = [
+	['on http', '[license-image]: https://img.shields.io/npm/l/foo.svg', '[license-image]: http://img.shields.io/npm/l/foo.svg'],
+	['the npm badge on http', '[npm-badge-png]: https://nodei.co/npm/foo.png?downloads=true&stars=true', '[npm-badge-png]: http://nodei.co/npm/foo.png?downloads=true&stars=true'],
+	['the npm link on http and npmjs.org', comLine, '[package-url]: http://npmjs.org/package/foo'],
+	['the version badge’s repository in another case', '[npm-version-svg]: https://versionbadg.es/ljharb/foo.svg', '[npm-version-svg]: https://versionbadg.es/LJHarb/Foo.svg'],
+	['the coverage badge’s repository in another case', '[codecov-image]: https://codecov.io/gh/ljharb/foo/branch/main/graphs/badge.svg', '[codecov-image]: https://codecov.io/gh/ljharb/FOO/branch/main/graphs/badge.svg'],
+	['the coverage link’s repository in another case', '[codecov-url]: https://app.codecov.io/gh/ljharb/foo/', '[codecov-url]: https://app.codecov.io/gh/Ljharb/foo/'],
+	['the CI badge’s repository in another case', '[actions-image]: https://img.shields.io/github/check-runs/ljharb/foo/main', '[actions-image]: https://img.shields.io/github/check-runs/ljharb/Foo/main'],
+	['the CI link on the repository itself', '[actions-url]: https://github.com/ljharb/foo/actions', '[actions-url]: https://github.com/ljharb/foo'],
+	['the CI link on the repository itself, with a trailing slash', '[actions-url]: https://github.com/ljharb/foo/actions', '[actions-url]: https://github.com/ljharb/foo/'],
+	['the CI link on http, on the repository itself, in another case', '[actions-url]: https://github.com/ljharb/foo/actions', '[actions-url]: http://github.com/LJHARB/foo'],
+];
+
+test('readme: a definition on `http:`, with its repository in another case, or with its CI link on the repository itself, isn’t drift, but is written as it should be whenever anything else is fixed', (t) => {
+	t.notOk(normalizes(canonical(), identity), 'a canonical README has nothing to write otherwise');
+	linkVariants.forEach(([what, line, variant]) => {
+		const text = fixture(`link variant: ${what}`, canonical().replace(`${line}\n`, `${variant}\n`));
+		t.notEqual(text, canonical(), `${what}: it differs`);
+		t.deepEqual(drift(text, identity), [], `${what}: it isn’t drift`);
+		t.ok(normalizes(text, identity), `${what}: but changing the README at all writes it as it should be`);
+		categories.forEach((c) => {
+			t.equal(fixReadme(text, identity, only(c)).text, text, `${what}: fixing only \`${c}\` changes nothing`);
+		});
+		t.equal(fixedReadme(text, identity, ['filename']).text, canonical(), `${what}: renaming the README writes it as it should be`);
+
+		const heading = fixture(`link variant: ${what}, heading drifted`, text.replace(headingFor('foo'), '# foo'));
+		t.deepEqual(drift(heading, identity), ['heading'], `${what}: with the heading drifted, only the heading drifts`);
+		t.equal(fixReadme(heading, identity, only('heading')).text, canonical(), `${what}: and fixing it writes the definition as it should be too`);
+
+		const badges = fixture(`link variant: ${what}, badges drifted`, text.replace(`${standardBadges[3]}\n`, ''));
+		t.deepEqual(drift(badges, identity), ['badges'], `${what}: with a badge missing, only the badges drift`);
+		t.equal(fixReadme(badges, identity, only('badges')).text, canonical(), `${what}: and fixing them writes the definition as it should be too`);
+
+		const links = fixture(`link variant: ${what}, another definition drifted`, text.replace('[license-url]: LICENSE\n', '[license-url]: LICENSE.md\n'));
+		t.deepEqual(drift(links, identity), ['links'], `${what}: with another definition wrong, the links drift`);
+		t.equal(fixReadme(links, identity, only('links')).text, canonical(), `${what}: and fixing them writes it as it should be too`);
+	});
+
+	const all = fixture('link variant: all at once', linkVariants.reduce((text, [, line, variant]) => text.replace(`${line}\n`, `${variant}\n`), canonical()));
+	t.deepEqual(drift(all, identity), [], 'all of them at once aren’t drift either');
+	t.equal(fixReadme(all.replace(headingFor('foo'), '# foo'), identity, only('heading')).text, canonical(), 'and fixing anything else writes them all as they should be');
+
+	const trailing = `${canonical().replace(`${comLine}\n`, '[package-url]: http://npmjs.org/package/foo  \r\n')}`;
+	t.equal(fixedReadme(trailing, identity, ['filename']).text, canonical().replace(`${comLine}\n`, `${comLine}  \r\n`), 'only its URL is rewritten, keeping its trailing whitespace and line ending');
+
+	/** @type {Identity} */
+	const cased = { name: 'number.isnan', repository: 'es-shims/Number.isNaN', branch: 'main' };
+	const lower = fixture('link variant: the repository in lowercase', canonical({ id: cased }).replace(/es-shims\/Number\.isNaN/g, 'es-shims/number.isnan'), cased);
+	t.deepEqual(drift(lower, cased), [], 'a repository whose name has capitals isn’t drift when its definitions have it in lowercase');
+	t.equal(fixReadme(lower.replace(headingFor('number.isnan'), '# number.isnan'), cased).text, canonical({ id: cased }), 'and fixing anything else writes it as the repository has it');
+	t.end();
+});
+
+test('readme: anything else differing in a definition is still drift', (t) => {
+	[
+		['the package’s name in another case', '[license-image]: https://img.shields.io/npm/l/foo.svg', '[license-image]: https://img.shields.io/npm/l/FOO.svg'],
+		['another case outside the repository', '[npm-version-svg]: https://versionbadg.es/ljharb/foo.svg', '[npm-version-svg]: https://versionbadg.es/ljharb/foo.SVG'],
+		['another repository', '[codecov-url]: https://app.codecov.io/gh/ljharb/foo/', '[codecov-url]: https://app.codecov.io/gh/ljharb/bar/'],
+		['a longer repository', '[codecov-url]: https://app.codecov.io/gh/ljharb/foo/', '[codecov-url]: https://app.codecov.io/gh/ljharb/foo-bar/'],
+		['the CI link on another repository', '[actions-url]: https://github.com/ljharb/foo/actions', '[actions-url]: https://github.com/ljharb/bar'],
+		['the CI link on another page of the repository', '[actions-url]: https://github.com/ljharb/foo/actions', '[actions-url]: https://github.com/ljharb/foo/actions/workflows'],
+		['the coverage link without its trailing slash', '[codecov-url]: https://app.codecov.io/gh/ljharb/foo/', '[codecov-url]: https://app.codecov.io/gh/ljharb/foo'],
+		['a differently cased label', '[actions-url]: https://github.com/ljharb/foo/actions', '[Actions-URL]: https://github.com/ljharb/foo'],
+		['a title', '[license-image]: https://img.shields.io/npm/l/foo.svg', '[license-image]: http://img.shields.io/npm/l/foo.svg "license"'],
+		['the CI image on the repository itself', '[actions-image]: https://img.shields.io/github/check-runs/ljharb/foo/main', '[actions-image]: https://github.com/ljharb/foo'],
+		['the npm badge on npmjs.org', '[npm-badge-png]: https://nodei.co/npm/foo.png?downloads=true&stars=true', '[npm-badge-png]: https://npmjs.org/npm/foo.png?downloads=true&stars=true'],
+	].forEach(([what, line, other]) => {
+		const text = fixture(`link not a variant: ${what}`, canonical().replace(`${line}\n`, `${other}\n`));
+		t.deepEqual(drift(text, identity), ['links'], `${what}: it’s link drift`);
+		t.equal(fixReadme(text, identity, only('links')).text, canonical(), `${what}: and fixing the links writes it as it should be`);
+	});
+
+	const scopedText = fixture('link not a variant: a scoped package’s name in another case', canonical({ id: scoped }).replace('https://npmjs.com/package/@scope/name\n', 'https://npmjs.com/package/@Scope/Name\n'), scoped);
+	t.deepEqual(drift(scopedText, scoped), ['links'], 'a scoped package’s name in another case, though it’s its repository’s too, is link drift');
 	t.end();
 });
 
@@ -1229,11 +1320,9 @@ test('readme: fixing only some categories fixes only those', (t) => {
 		'',
 		'A description of foo.',
 		'',
-		'[deps-svg]: https://david-dm.org/ljharb/foo.svg',
-		'[deps-url]: https://david-dm.org/ljharb/foo',
 		'[license-image]: https://img.shields.io/npm/l/foo.svg',
 		'[license-url]: LICENSE.md',
-	].join('\n').concat('\n'), 'fixing only the badges changes only the badges, leaving the definitions alone');
+	].join('\n').concat('\n'), 'fixing only the badges changes only the badges, and removes the definitions only the old ones used, leaving the others alone');
 	t.deepEqual(drift(badges.text, identity), ['heading', 'links'], 'leaving the heading and links drifted');
 
 	const links = fixReadme(allDrifted, identity, only('links'));
@@ -1251,16 +1340,16 @@ test('readme: fixing only some categories fixes only those', (t) => {
 		'[license-url]: LICENSE',
 		...definitionLines().filter((line) => !line.startsWith('[license-')),
 	].join('\n').concat('\n'), 'fixing only the links fixes and adds definitions, but keeps the ones the unfixed badges still use');
-	// the definitions only the obsolete badges use are link drift until those badges are fixed, since that's when they become unused: so the links still drift
-	t.deepEqual(drift(links.text, identity), ['heading', 'badges', 'links'], 'leaving the heading and badges drifted, and the links too, for the definitions the obsolete badges still use');
+	// the definitions only the obsolete badges use are removed when those badges are fixed, since that's when they become unused: so they're not link drift
+	t.deepEqual(drift(links.text, identity), ['heading', 'badges'], 'leaving the heading and badges drifted, but not the links, though the obsolete badges still use some of the definitions');
 
 	const headingAndBadges = fixReadme(allDrifted, identity, only('heading', 'badges'));
-	t.deepEqual(drift(headingAndBadges.text, identity), ['links'], 'fixing the heading and badges leaves only the links drifted, including the now-unused definitions');
+	t.deepEqual(drift(headingAndBadges.text, identity), ['links'], 'fixing the heading and badges, which removes the definitions only the old badges used, leaves only the links drifted');
 	t.equal(fixReadme(headingAndBadges.text, identity, only('links')).text, canonical({ defs: [
 		'[license-image]: https://img.shields.io/npm/l/foo.svg',
 		'[license-url]: LICENSE',
 		...definitionLines().filter((line) => !line.startsWith('[license-')),
-	] }), 'and fixing the links after that removes the definitions the old badges used');
+	] }), 'and fixing the links after that fixes and adds the rest');
 
 	const everything = fixReadme(allDrifted, identity);
 	t.equal(everything.text, fixReadme(allDrifted, identity, only('heading', 'badges', 'links')).text, 'fixing every category by name is the same as fixing everything');
@@ -1463,8 +1552,7 @@ test('readme: fixing realistic READMEs is idempotent, and leaves no drift', (t) 
 		categories.forEach((c) => {
 			const partial = fixReadme(text, id, only(c));
 			t.equal(fixReadme(partial.text, id, only(c)).text, partial.text, `${name}: fixing only \`${c}\` twice is the same as once`);
-			if (c !== 'links' && partial.skipped.length === 0) {
-				// fixing only the links can leave link drift: the definitions only obsolete badges use, which stay until those badges are fixed
+			if (partial.skipped.length === 0) {
 				t.notOk(drift(partial.text, id).includes(c), `${name}: fixing only \`${c}\` leaves no \`${c}\` drift`);
 			}
 		});
@@ -1516,12 +1604,12 @@ test('readme: fixing every fixture is idempotent', (t) => {
 	t.end();
 });
 
-test('readme: fixing a README that drifts always changes it, and, with its npm link on npmjs.org or npmjs.com, fixing one that doesn’t never does', (t) => {
+test('readme: fixing a README that drifts always changes it, and, with its npm link on npmjs.org or npmjs.com, other variants of its definitions, or a badge’s leftovers, fixing one that doesn’t never does', (t) => {
 	fixtures.forEach(({ text, id }, name) => {
 		const unchanged = fixReadme(text, id).text === text;
 		if (drift(text, id).length > 0) {
 			t.notOk(unchanged, `${name}: it drifts, and fixing it changes it`);
-		} else if (name.startsWith('npm link')) {
+		} else if (['npm link', 'link variant', 'a badge’s leftover'].some((prefix) => name.startsWith(prefix))) {
 			// fixing also rewrites some of what isn't drift (eg, trailing whitespace, or mixed line endings), which is never fixed on its own, since nothing is fixed without drift; so only these are held to this
 			t.ok(unchanged, `${name}: it doesn’t drift, and fixing it changes nothing`);
 		}

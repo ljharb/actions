@@ -101,7 +101,25 @@ test('report: the full report has each repository’s row, discrepancies, diff, 
 	t.ok(full.includes('<ul>\n<li><code>heading</code></li>\n<li><code>links</code></li>\n</ul>'), 'listing what drifted');
 	t.ok(full.includes('<details><summary>diff</summary>\n\n```diff\n--- README.md (actual)\n+++ README.md (expected)\n-# x\n+# a\n```\n\n</details>'), 'with the diff, fenced');
 	t.ok(full.includes('<code>there is no `README.md`</code>'), 'and the error');
+	t.notOk(full.includes('isn’t a discrepancy on its own'), 'with no note about what isn’t a discrepancy, when no diff has any');
 
+	t.end();
+});
+
+test('report: a diff with changes that aren’t discrepancies on their own says so', (t) => {
+	const diff = '--- README.md (actual)\n+++ README.md (expected)\n-# x\n+# a\n-[package-url]: https://npmjs.org/package/a\n+[package-url]: https://npmjs.com/package/a';
+	const { parts } = report([
+		{
+			repository: 'ljharb/a', drifted: ['heading'], diff, normalized: true, error: null,
+		},
+		{
+			repository: 'ljharb/b', drifted: ['heading'], diff: diff.split('\n').slice(0, 4).join('\n'), error: null,
+		},
+	], 0, [], { installed: 2, external: 0 });
+	const full = parts.join('\n');
+	const note = 'Some of this diff isn’t a discrepancy on its own, but is what <code>/fix</code> writes whenever it changes a README: link definitions written as the fleet’s are (eg, a <code>[package-url]</code> on <code>npmjs.org</code> moved to <code>npmjs.com</code>, an <code>http:</code> URL on <code>https:</code>, a repository’s name in its own case, or an <code>[actions-url]</code> on its <code>/actions</code> page), or unused definitions a badge left behind removed.';
+	t.ok(full.includes(`\`\`\`\n\n</details>\n\n${note}\n</td>`), 'the diff that has them is followed by a note saying so');
+	t.equal(full.split(note).length, 2, 'and only that one');
 	t.end();
 });
 
