@@ -1,6 +1,7 @@
 import test from 'tape';
 
 import {
+	aliases,
 	categories,
 	consensus,
 	fields,
@@ -59,8 +60,11 @@ function goal(values = {}, extra = {}) {
 }
 
 test('categories', (t) => {
-	t.deepEqual(categories, ['unprotected', 'settings', 'checks'], 'the kinds of discrepancy');
+	t.deepEqual(categories, ['unprotected', 'settings', 'checks'].concat(fields), 'the kinds of discrepancy: each setting is one too');
 	t.ok(isCategory('settings'), 'one is a category');
+	t.ok(fields.every(isCategory), 'as is each setting');
+	t.equal(aliases.get('protected'), 'unprotected', '`protected` is another name for `unprotected`');
+	t.notOk(isCategory('protected'), 'but not a category of its own');
 	t.notOk(isCategory('heading'), 'another report’s isn’t');
 	t.ok(isField('enforce_admins'), 'a setting is a field');
 	t.notOk(isField('protected'), 'but whether a branch is protected isn’t');
@@ -284,6 +288,29 @@ test('plan: a protected branch', (t) => {
 		next: null,
 	}, 'filtered to unprotected: nothing');
 
+	const onlyAdmins = plan(current, wanted, ['tests / pretest'], new Set(['enforce_admins']));
+	t.deepEqual(onlyAdmins.settings.map((c) => c.field), ['enforce_admins'], 'filtered to a setting: only that setting');
+	t.deepEqual(onlyAdmins.checks, [], 'and no checks');
+	t.deepEqual(onlyAdmins.next?.values, { ...current.values, enforce_admins: true }, 'changing nothing else'); // eslint-disable-line camelcase
+	t.deepEqual(onlyAdmins.next?.checks, current.checks, 'nor the checks');
+	t.deepEqual(plan(current, wanted, ['tests / pretest'], new Set(['lock_branch'])).next, null, 'a setting that doesn’t differ: nothing');
+
+	const bare = settings({}, null);
+	const dependent = goal({
+		reviews: true,
+		required_approving_review_count: 1, // eslint-disable-line camelcase
+		strict: true,
+	});
+	t.deepEqual(plan(bare, dependent, ['a'], new Set(['required_approving_review_count'])).next, null, 'a review setting, where reviews aren’t required: nothing');
+	t.deepEqual(
+		plan(bare, dependent, ['a'], new Set(['reviews', 'required_approving_review_count'])).settings.map((c) => c.field),
+		['reviews', 'required_approving_review_count'],
+		'unless the same fix requires them',
+	);
+	t.deepEqual(plan(bare, dependent, ['a'], new Set(['strict'])).next, null, '`strict`, where no status checks are required: nothing');
+	const strictChecks = plan(bare, dependent, ['a'], new Set(['strict', 'checks']));
+	t.deepEqual([strictChecks.settings.map((c) => c.field), strictChecks.checks], [['strict'], ['a']], 'unless the same fix requires them');
+
 	const unchecked = plan(settings({}, null), goal({ strict: true }), ['tests / pretest'], new Set(['checks']));
 	t.deepEqual(unchecked.next?.values.strict, false, 'checks it starts aren’t `strict`, unless the settings are fixed too');
 	const both = plan(settings({}, null), goal({ strict: true }), ['tests / pretest']);
@@ -291,6 +318,11 @@ test('plan: a protected branch', (t) => {
 
 	const reviewsOff = plan(settings({ reviews: true, required_approving_review_count: 2 }), goal({ reviews: false, required_approving_review_count: 1 }), []); // eslint-disable-line camelcase
 	t.deepEqual(reviewsOff.settings.map((c) => c.field), ['reviews'], 'with reviews turned off, their settings no longer apply');
+	t.deepEqual(
+		plan(settings({ reviews: true, required_approving_review_count: 2 }), goal({ reviews: false, required_approving_review_count: 1 }), [], new Set(['required_approving_review_count'])).next, // eslint-disable-line camelcase
+		null,
+		'so a review setting alone, where fixing everything turns reviews off: nothing, even though reviews stay required',
+	);
 
 	t.deepEqual(plan(current, goal({ reviews: true }), ['mine']), {
 		unprotected: false,

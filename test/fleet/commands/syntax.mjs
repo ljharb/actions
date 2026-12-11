@@ -4,8 +4,10 @@ import {
 	legend,
 	parseCommand,
 	reportBranches,
+	reportKinds,
 	reports,
 } from '../../../fleet/commands/syntax.mjs';
+import { fields } from '../../../fleet/protection/settings.mjs';
 import {
 	botBranches,
 	fixBranch,
@@ -29,6 +31,9 @@ function filters({
 		categories: new Set(categories),
 	};
 }
+
+// the branch protection drift report's kinds of discrepancy, as an unknown filter's reply lists them
+const protectionKinds = '`unprotected`, `settings`, `checks`, `enforce_admins`, `required_linear_history`, `allow_force_pushes`, `allow_deletions`, `block_creations`, `required_conversation_resolution`, `lock_branch`, `allow_fork_syncing`, `reviews`, `strict`, `dismiss_stale_reviews`, `require_code_owner_reviews`, `required_approving_review_count`, or `require_last_push_approval`';
 
 test('parseCommand: not a command', (t) => {
 	t.deepEqual(parseCommand(''), { type: 'none' }, 'an empty comment');
@@ -86,10 +91,10 @@ test('parseCommand: a word alone is never an account', (t) => {
 		type: 'error',
 		message: 'Unknown filter: `ljharb`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`filename`, `heading`, `badges`, or `links`). An account is written with `/*`: `ljharb/*`.',
 	}, 'on the README drift report, which has no file names, its own kinds of discrepancy');
-	t.deepEqual(parseCommand('/fix protected strict', 'protection'), {
+	t.deepEqual(parseCommand('/fix protect allow_deletion', 'protection'), {
 		type: 'error',
-		message: 'Unknown filters: `protected`, `strict`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`unprotected`, `settings`, or `checks`). An account is written with `/*`: `protected/*`, `strict/*`.',
-	}, 'and on the branch protection drift report, its own');
+		message: `Unknown filters: \`protect\`, \`allow_deletion\`. Each filter of \`/fix\` here is a repository (\`owner/name\`), an account (\`owner/*\`), or a kind of discrepancy (${protectionKinds}). An account is written with \`/*\`: \`protect/*\`.`,
+	}, 'and on the branch protection drift report, its own, including each setting');
 	t.end();
 });
 
@@ -264,7 +269,7 @@ test('parseCommand: on either report', (t) => {
 	}, '`/merge` still rejects either report’s kinds of discrepancy');
 	t.deepEqual(parseCommand('/fix ljharb/* @someone', 'any'), {
 		type: 'error',
-		message: 'Unknown filter: `@someone`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), a workflow file name (`*.yml` or `*.yaml`), or a kind of discrepancy (`missing`, `drifted`, `unexpected`, `filename`, `heading`, `badges`, `links`, `unprotected`, `settings`, or `checks`).',
+		message: `Unknown filter: \`@someone\`. Each filter of \`/fix\` here is a repository (\`owner/name\`), an account (\`owner/*\`), a workflow file name (\`*.yml\` or \`*.yaml\`), or a kind of discrepancy (\`missing\`, \`drifted\`, \`unexpected\`, \`filename\`, \`heading\`, \`badges\`, \`links\`, ${protectionKinds}).`,
 	}, 'anything else is still an unknown filter');
 	t.deepEqual(parseCommand('/fix LJHarb missing', 'any'), {
 		type: 'fix',
@@ -340,6 +345,62 @@ test('parseCommand: the branch protection drift report', (t) => {
 	t.end();
 });
 
+test('parseCommand: the branch protection drift report’s settings', (t) => {
+	// every name in the report’s consensus table, as they were commented on its issue
+	const line = '/dry-run fix protected allow_deletions block_creations lock_branch allow_fork_syncing strict dismiss_stale_reviews require_code_owner_reviews required_approving_review_count require_last_push_approval';
+	t.deepEqual(parseCommand(line, 'protection'), {
+		type: 'fix',
+		dryRun: true,
+		line,
+		filters: anyFilters({
+			categories: [
+				'unprotected',
+				'allow_deletions',
+				'block_creations',
+				'lock_branch',
+				'allow_fork_syncing',
+				'strict',
+				'dismiss_stale_reviews',
+				'require_code_owner_reviews',
+				'required_approving_review_count',
+				'require_last_push_approval',
+			],
+		}),
+	}, 'each setting is a kind of discrepancy, and `protected` is `unprotected`');
+	fields.forEach((field) => {
+		t.deepEqual(parseCommand(`/fix ${field.toUpperCase()}`, 'protection'), {
+			type: 'fix',
+			dryRun: false,
+			line: `/fix ${field.toUpperCase()}`,
+			filters: anyFilters({ categories: [field] }),
+		}, `\`${field}\`, case-insensitively`);
+		t.deepEqual(parseCommand(`/fix ${field}`, 'readme'), { type: 'error', message: `\`${field}\` is a filter only on the branch protection drift report’s issue, not this one.` }, `\`${field}\` isn’t a filter on the README drift report’s issue`);
+		t.deepEqual(parseCommand(`/fix ${field}`, 'workflows'), { type: 'error', message: `\`${field}\` is a filter only on the branch protection drift report’s issue, not this one.` }, 'nor on the workflow drift report’s');
+	});
+	t.deepEqual(parseCommand('/fix Protected unprotected', 'protection'), {
+		type: 'fix',
+		dryRun: false,
+		line: '/fix Protected unprotected',
+		filters: anyFilters({ categories: ['unprotected'] }),
+	}, '`protected` and `unprotected` are the same filter');
+	t.deepEqual(parseCommand('/fix protected', 'workflows'), { type: 'error', message: '`protected` is a filter only on the branch protection drift report’s issue, not this one.' }, 'which is only that report’s');
+	t.deepEqual(parseCommand('/fix protected/*', 'protection'), {
+		type: 'fix',
+		dryRun: false,
+		line: '/fix protected/*',
+		filters: anyFilters({ accounts: ['protected'] }),
+	}, 'an account named like one is written as any other is');
+	t.end();
+});
+
+test('parseCommand: every report’s kinds of discrepancy are its own', (t) => {
+	/** @type {string[]} */
+	const names = [];
+	const all = reportKinds.flatMap((kind) => names.concat(reports[kind].categories, Array.from(reports[kind].aliases.keys())));
+	t.equal(new Set(all).size, all.length, 'no two reports share a kind of discrepancy, or a name for one, so a filter is only ever one report’s');
+	t.end();
+});
+
 test('legend: the branch protection drift report', (t) => {
 	const text = legend({ report: 'protection' });
 	t.ok(text.startsWith('### Commands\n'), 'a section of its own');
@@ -350,9 +411,17 @@ test('legend: the branch protection drift report', (t) => {
 		t.notOk(text.includes(other), `doesn’t mention ${other}`);
 	});
 	const fixes = text.match(/^- `\/(?:dry-run )?fix [^`<]+`/gm) ?? [];
-	t.equal(fixes.length, 3, 'with three `/fix` examples');
+	t.equal(fixes.length, 4, 'with four `/fix` examples');
 	fixes.forEach((example) => {
 		t.equal(parseCommand(example.slice(3, -1), 'protection').type, 'fix', `${example.slice(2)} is a valid command there`);
+	});
+	t.ok(fixes.some((example) => fields.some((field) => example.includes(` ${field}`))), 'one of which fixes only some settings');
+	['`protected`'].concat(fields.map((field) => `\`${field}\``)).forEach((name) => {
+		t.ok(text.includes(name), `mentions ${name}`);
+	});
+	const together = text.match(/\(eg, `(?<first>[^`]+)`, or `(?<second>[^`]+)`\)/)?.groups ?? {};
+	[together.first, together.second].forEach((given) => {
+		t.equal(parseCommand(`/fix ${given}`, 'protection').type, 'fix', `\`${given}\` are filters there`);
 	});
 	t.end();
 });

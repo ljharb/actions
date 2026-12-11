@@ -103,7 +103,7 @@ test('fleet/commands: replies on the branch protection drift report with its own
 	[
 		['/frob', 'Unknown command: `/frob`.'],
 		['/merge ljharb/*', '`/merge` isn’t a command on the branch protection drift report’s issue: its `/fix` opens no PRs, so there are none to merge.'],
-		['/fix ljharb/* other frob_nicate', 'Unknown filters: `other`, `frob_nicate`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`unprotected`, `settings`, or `checks`). An account is written with `/*`: `other/*`.'],
+		['/fix ljharb/* other frob_nicate', 'Unknown filters: `other`, `frob_nicate`. Each filter of `/fix` here is a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`unprotected`, `settings`, `checks`, `enforce_admins`, `required_linear_history`, `allow_force_pushes`, `allow_deletions`, `block_creations`, `required_conversation_resolution`, `lock_branch`, `allow_fork_syncing`, `reviews`, `strict`, `dismiss_stale_reviews`, `require_code_owner_reviews`, `required_approving_review_count`, or `require_last_push_approval`). An account is written with `/*`: `other/*`.'],
 		['/fix ljharb/* links rebase.yml', '`links` is a filter only on the README drift report’s issue, and `rebase.yml` is a filter only on the workflow drift report’s issue, not this one.'],
 	].forEach(([line, message]) => {
 		const { status, requests } = command(t, line);
@@ -278,5 +278,93 @@ test('fleet/commands: on the branch protection drift report, `/fix` writes only 
 	t.deepEqual(writes(appless.requests).length, 0, 'without the App itself having it, nothing is written');
 	t.match(replies(appless.requests)[0], /⚠️ Some repositories could not be read/, 'and the reply says some repositories weren’t considered');
 	t.ok(appless.stdout.includes('the App itself doesn’t have permissions this needs (administration: write)'), 'and the run’s log says why');
+	t.end();
+});
+
+test('fleet/commands: on the branch protection drift report, a setting filters what `/fix` fixes to only that setting', (t) => {
+	const twofold = protection({ admins: false, linear: false });
+	const github = githubFor({ ...fleet, twofold: { protection: twofold } });
+	const linear = '`required_linear_history`: `false` → `true`';
+
+	const dryRun = '/dry-run fix ljharb/* Enforce_Admins';
+	const planned = command(t, dryRun, github);
+	t.deepEqual(replies(planned.requests), [expectedReply(dryRun, [`| \`ljharb/drifted\` | would change: ${admins} |`, `| \`ljharb/twofold\` | would change: ${admins} |`], true)], 'a dry run says it would change only that setting, wherever it differs, and never protects an unprotected branch');
+	t.deepEqual(writes(planned.requests), [], 'and changes nothing');
+
+	const line = '/fix ljharb/* enforce_admins';
+	const { status, requests } = command(t, line, github);
+	t.equal(status, 0, 'exits successfully');
+	t.deepEqual(replies(requests), [expectedReply(line, [`| \`ljharb/drifted\` | changed: ${admins} |`, `| \`ljharb/twofold\` | changed: ${admins} |`], false)], 'saying it changed only that setting');
+	t.deepEqual(writes(requests).map((w) => w.path), ['drifted', 'twofold'].map((name) => `/repos/ljharb/${name}/branches/main/protection`), 'writing only those branches’ protection, not the unprotected one’s');
+	t.deepEqual(writes(requests)[1]?.body, {
+		required_status_checks: { // eslint-disable-line camelcase
+			strict: false,
+			checks: standardChecks.map((context) => ({ context, app_id: 15368 })), // eslint-disable-line camelcase
+		},
+		enforce_admins: true, // eslint-disable-line camelcase
+		required_pull_request_reviews: null, // eslint-disable-line camelcase
+		restrictions: null,
+		required_linear_history: false, // eslint-disable-line camelcase
+		allow_force_pushes: false, // eslint-disable-line camelcase
+		allow_deletions: false, // eslint-disable-line camelcase
+		block_creations: false, // eslint-disable-line camelcase
+		required_conversation_resolution: false, // eslint-disable-line camelcase
+		lock_branch: false, // eslint-disable-line camelcase
+		allow_fork_syncing: false, // eslint-disable-line camelcase
+	}, 'changing only that setting, and keeping every other, even one that differs too');
+	t.equal(writes(requests)[0]?.body.required_status_checks.checks.length, standardChecks.length, 'nor adding a missing check');
+
+	const both = command(t, '/fix ljharb/twofold required_linear_history enforce_admins', github);
+	t.deepEqual(replies(both.requests), [expectedReply('/fix ljharb/twofold required_linear_history enforce_admins', [`| \`ljharb/twofold\` | changed: ${admins}<br>${linear} |`], false)], 'several settings fix each of them');
+
+	const protecting = '/dry-run fix ljharb/* protected';
+	const unprotected = command(t, protecting, github);
+	t.deepEqual(replies(unprotected.requests), [expectedReply(protecting, [`| \`ljharb/bare\` | would change: protects it<br>${admins}<br>${linear}<br>${standardChecks.map((c) => `requires \`${c}\``).join('<br>')} |`], true)], '`protected` protects an unprotected branch, as `unprotected` does');
+	t.end();
+});
+
+test('fleet/commands: on the branch protection drift report, a setting that only applies once reviews are required is only fixed where they are, or along with them', (t) => {
+	const github = githubFor(
+		{
+			...fleet,
+			reviewed: { protection: protection({ reviews: { required_approving_review_count: 1 } }) }, // eslint-disable-line camelcase
+		},
+		{ accounts: { ljharb: { text: '{ "protection": { "reviews": true, "required_approving_review_count": 2 } }' } } },
+	);
+	const count = '`required_approving_review_count`: `1` → `2` (pinned)';
+
+	const alone = '/dry-run fix ljharb/* required_approving_review_count';
+	t.deepEqual(replies(command(t, alone, github).requests), [expectedReply(alone, [`| \`ljharb/reviewed\` | would change: ${count} |`], true)], 'alone, only where reviews are required');
+
+	const named = '/dry-run fix ljharb/a required_approving_review_count';
+	t.deepEqual(replies(command(t, named, github).requests), [expectedReply(named, ['| `ljharb/a` | nothing to fix |'], true)], 'so a named repository that doesn’t require reviews has nothing to fix');
+
+	const line = '/fix ljharb/a reviews required_approving_review_count';
+	const { requests } = command(t, line, github);
+	t.deepEqual(replies(requests), [expectedReply(line, ['| `ljharb/a` | changed: `reviews`: `false` → `true` (pinned)<br>`required_approving_review_count`: unset → `2` (pinned) |'], false)], 'along with requiring reviews, it’s fixed too');
+	t.deepEqual(writes(requests)[0]?.body.required_pull_request_reviews, { // eslint-disable-line camelcase
+		dismiss_stale_reviews: false, // eslint-disable-line camelcase
+		require_code_owner_reviews: false, // eslint-disable-line camelcase
+		require_last_push_approval: false, // eslint-disable-line camelcase
+		required_approving_review_count: 2, // eslint-disable-line camelcase
+	}, 'requiring reviews, with that many');
+	t.equal(writes(requests)[0]?.body.enforce_admins, true, 'and keeping the rest');
+	t.end();
+});
+
+test('fleet/commands: on the branch protection drift report, a review setting alone isn’t fixed where the report turns reviews off', (t) => {
+	const github = githubFor(
+		{
+			...fleet,
+			reviewed: { protection: protection({ reviews: { dismiss_stale_reviews: false } }) }, // eslint-disable-line camelcase
+		},
+		{ accounts: { ljharb: { text: '{ "protection": { "reviews": false, "dismiss_stale_reviews": true } }' } } },
+	);
+
+	const named = '/dry-run fix ljharb/reviewed dismiss_stale_reviews';
+	t.deepEqual(replies(command(t, named, github).requests), [expectedReply(named, ['| `ljharb/reviewed` | nothing to fix |'], true)], 'named, it has nothing to fix');
+
+	const all = '/dry-run fix ljharb/reviewed settings';
+	t.deepEqual(replies(command(t, all, github).requests), [expectedReply(all, ['| `ljharb/reviewed` | would change: `reviews`: `true` → `false` (pinned) |'], true)], 'since fixing every setting only turns reviews off');
 	t.end();
 });

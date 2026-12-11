@@ -3,6 +3,7 @@ import { expectedChecks } from './checks.mjs';
 import {
 	consensus,
 	goalOf,
+	isDependent,
 	normalize,
 	plan,
 } from './settings.mjs';
@@ -157,6 +158,7 @@ export function checkRepo(read, state, agreed) {
 
 /**
  * The kinds of discrepancy `result` has, which are also `/fix`'s filters: an unprotected branch's settings and checks are only what protecting it sets, so it's only `unprotected`.
+ * Each setting that differs is a kind of its own too, unless it's only there because another is being fixed (see `isDependent`): fixing it alone wouldn't change it.
  * @type {(result: Result) => Category[]}
  */
 export function kindsOf({
@@ -166,7 +168,11 @@ export function kindsOf({
 }) {
 	/** @type {Category[]} */
 	const kinds = [];
-	return unprotected ? ['unprotected'] : kinds.concat(settings.length > 0 ? ['settings'] : [], checks.length > 0 ? ['checks'] : []);
+	return unprotected ? ['unprotected'] : kinds.concat(
+		settings.length > 0 ? ['settings'] : [],
+		settings.flatMap((change) => (isDependent(change, settings) ? [] : [change.field])),
+		checks.length > 0 ? ['checks'] : [],
+	);
 }
 
 /**

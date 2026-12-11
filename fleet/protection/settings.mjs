@@ -12,7 +12,8 @@
  * A default branch's classic protection, as the API's PUT takes it: `values`, what the report compares with the fleet's (see `fields`); `checks`, its required status checks (`null` when it requires none); and who it lets push, dismiss reviews, and bypass required reviews (`null` when it doesn't say), which are only ever kept as they are.
  * @typedef {{ values: Values, checks: Check[] | null, restrictions: Actors | null, dismissalRestrictions: Actors | null, bypassAllowances: Actors | null }} Settings
  */
-/** @typedef {'unprotected' | 'settings' | 'checks'} Category */
+// a kind of discrepancy: a branch that should be protected, but isn't; any setting that differs, or that one; or a missing required check
+/** @typedef {'unprotected' | 'settings' | 'checks' | Field} Category */
 // what an account's defaults pin, instead of the fleet's consensus
 /** @typedef {Values & { protected?: true }} Pins */
 /**
@@ -53,16 +54,6 @@
  * }} PutBody
  */
 
-/** @type {readonly Category[]} */
-export const categories = Object.freeze([
-	'unprotected', 'settings', 'checks',
-]);
-
-/** @type {(word: string) => word is Category} */
-export function isCategory(word) {
-	return categories.some((c) => c === word);
-}
-
 /** @type {readonly Flag[]} */
 const flags = Object.freeze([
 	'enforce_admins',
@@ -92,6 +83,24 @@ export const fields = Object.freeze([
 	...reviewFields,
 ]);
 
+// each setting is a kind of discrepancy of its own, too: so that one can be fixed without the rest
+/** @type {readonly Category[]} */
+export const categories = Object.freeze([
+	'unprotected',
+	'settings',
+	'checks',
+	...fields,
+]);
+
+// other names a filter can give a kind of discrepancy: `protected` asks for what `unprotected` fixes, as the consensus table names it
+/** @type {ReadonlyMap<string, Category>} */
+export const aliases = new Map([['protected', 'unprotected']]);
+
+/** @type {(word: string) => word is Category} */
+export function isCategory(word) {
+	return categories.some((c) => c === word);
+}
+
 // the only setting that's a number: how many approving reviews a PR needs, which GitHub takes from 0 to 6
 export const countField = 'required_approving_review_count';
 export const maxReviewCount = 6;
@@ -113,6 +122,18 @@ function applies(field, { values, checks }) {
 		return values.reviews === true;
 	}
 	return field !== 'strict' || checks !== null;
+}
+
+/**
+ * Whether `change`, one of `changes` (a plan's), is only there because another discrepancy is being fixed too: a review setting, on a branch the plan makes require reviews; or `strict`, on one the plan starts requiring status checks on (it had none, so it had no `strict` either).
+ * Fixing that setting alone wouldn't change it, since it doesn't apply until then (see `applies`), so it's only that other discrepancy's.
+ * @type {(change: Change, changes: Change[]) => boolean}
+ */
+export function isDependent({ field, actual }, changes) {
+	if (reviewFields.some((f) => f === field)) {
+		return changes.some((c) => c.field === 'reviews');
+	}
+	return field === 'strict' && actual === undefined;
 }
 
 /**
@@ -281,20 +302,22 @@ function applied(current, goal, expected, fixing) {
 	}
 	/** @type {Change[]} */
 	const settings = [];
-	if (fixing.has('settings')) {
-		fields.forEach((field) => {
-			const want = goal.values[field];
-			if (want !== undefined && applies(field, next) && next.values[field] !== want) {
-				settings.push({
-					field,
-					actual: current.values[field],
-					expected: want,
-					pinned: goal.pinned.has(field),
-				});
-				next.values[field] = want;
-			}
-		});
-	}
+	// a setting fixed on its own is only one that fixing everything changes too: not, say, a review setting on a branch whose reviews that turns off
+	/** @type {readonly Field[]} */
+	const selected = fixing.has('settings') ? fields : applied(current, goal, expected, new Set(categories)).settings.flatMap(({ field }) => (fixing.has(field) ? [field] : []));
+	// in `fields`' order, so that a setting that only applies once reviews, or status checks, are required, is fixed when what it's fixing turns that on
+	fields.forEach((field) => {
+		const want = goal.values[field];
+		if (selected.some((f) => f === field) && want !== undefined && applies(field, next) && next.values[field] !== want) {
+			settings.push({
+				field,
+				actual: current.values[field],
+				expected: want,
+				pinned: goal.pinned.has(field),
+			});
+			next.values[field] = want;
+		}
+	});
 	return {
 		settings,
 		checks: missing,

@@ -186,7 +186,27 @@ test('checkRepo, checkSafely, and kindsOf', (t) => {
 		pinned: false,
 	};
 	t.deepEqual(kindsOf(base), [], 'none');
-	t.deepEqual(kindsOf({ ...base, settings: [change], checks: ['x'] }), ['settings', 'checks'], 'settings and checks');
+	t.deepEqual(kindsOf({ ...base, settings: [change], checks: ['x'] }), ['settings', 'lock_branch', 'checks'], 'settings, each setting, and checks');
 	t.deepEqual(kindsOf({ ...base, unprotected: true, checks: ['x'] }), ['unprotected'], 'an unprotected branch is only that');
+
+	/** @type {(field: Change['field'], actual: Change['actual'], expected: Change['expected']) => Change} */
+	function changeOf(field, actual, expected) {
+		return {
+			field,
+			actual,
+			expected,
+			pinned: false,
+		};
+	}
+	const count = changeOf('required_approving_review_count', 1, 2);
+	t.deepEqual(kindsOf({ ...base, settings: [count] }), ['settings', 'required_approving_review_count'], 'a review setting, where reviews are required, is a kind of its own');
+	t.deepEqual(kindsOf({ ...base, settings: [changeOf('required_approving_review_count', undefined, 2)] }), ['settings', 'required_approving_review_count'], 'even when how many reviews it needs isn’t known');
+	t.deepEqual(
+		kindsOf({ ...base, settings: [changeOf('reviews', false, true), changeOf('required_approving_review_count', undefined, 2)] }),
+		['settings', 'reviews'],
+		'but not where fixing the branch makes it require reviews, which is only that setting’s discrepancy',
+	);
+	t.deepEqual(kindsOf({ ...base, settings: [changeOf('strict', false, true)] }), ['settings', 'strict'], '`strict`, where status checks are required, is a kind of its own');
+	t.deepEqual(kindsOf({ ...base, settings: [changeOf('strict', undefined, true)], checks: ['x'] }), ['settings', 'checks'], 'but not where fixing the branch starts requiring them, which is only the missing checks’ discrepancy');
 	t.end();
 });

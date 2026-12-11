@@ -5,7 +5,11 @@ import {
 	relockBranch,
 } from '../lib/branches.mjs';
 import { code } from '../lib/markdown.mjs';
-import { categories as protectionCategories } from '../protection/settings.mjs';
+import {
+	aliases as protectionAliases,
+	categories as protectionCategories,
+	fields as protectionFields,
+} from '../protection/settings.mjs';
 import { categories as readmeCategories } from '../readme/readme.mjs';
 
 /** @import { Category } from '../drift/fix.mjs' */
@@ -27,18 +31,20 @@ export const workflowCategories = Object.freeze([
 ]);
 
 /**
- * What's particular to each report's commands: the kinds of discrepancy its filters take, whether they take file names, and the branches of the App's that its `/fix` opens PRs from (`null`, for one that opens none) and its `/merge` merges PRs from (none, for one without `/merge`).
- * @type {Record<Report, { categories: readonly AnyCategory[], files: boolean, fixBranch: string | null, mergeBranches: readonly string[] }>}
+ * What's particular to each report's commands: the kinds of discrepancy its filters take (and other names for some of them, `aliases`), whether they take file names, and the branches of the App's that its `/fix` opens PRs from (`null`, for one that opens none) and its `/merge` merges PRs from (none, for one without `/merge`).
+ * @type {Record<Report, { categories: readonly AnyCategory[], aliases: ReadonlyMap<string, AnyCategory>, files: boolean, fixBranch: string | null, mergeBranches: readonly string[] }>}
  */
 export const reports = {
 	workflows: {
 		categories: workflowCategories,
+		aliases: new Map(),
 		files: true,
 		fixBranch,
 		mergeBranches: Object.freeze([fixBranch, relockBranch]),
 	},
 	readme: {
 		categories: readmeCategories,
+		aliases: new Map(),
 		files: false,
 		fixBranch: readmeBranch,
 		mergeBranches: Object.freeze([readmeBranch]),
@@ -46,6 +52,7 @@ export const reports = {
 	// its `/fix` changes protection through GitHub's API, without a PR, so there's nothing for a `/merge` to merge
 	protection: {
 		categories: protectionCategories,
+		aliases: protectionAliases,
 		files: false,
 		fixBranch: null,
 		mergeBranches: Object.freeze([]),
@@ -96,7 +103,7 @@ export function reportBranches(branch) {
 
 /**
  * The filters each report's commands take; `any` is every report's at once, for reading a command on an issue without knowing which report it's on (their kinds of discrepancy never overlap), which is only ever for telling which repositories it's about, and which command it is (see `identify` in `./replies.mjs`, which doesn't tell a filter's kind apart), so it also reads a bare login as the account it was before accounts were written `owner/*`.
- * @type {Record<Report | 'any', { categories: readonly AnyCategory[], files: boolean }>}
+ * @type {Record<Report | 'any', { categories: readonly AnyCategory[], aliases: ReadonlyMap<string, AnyCategory>, files: boolean }>}
  */
 const grammars = {
 	...reports,
@@ -106,13 +113,18 @@ const grammars = {
 			...readmeCategories,
 			...protectionCategories,
 		],
+		aliases: new Map(Object.values(reports).flatMap((r) => Array.from(r.aliases))),
 		files: true,
 	},
 };
 
-/** @type {(grammar: Report | 'any', token: string) => token is AnyCategory} */
-function isCategory(grammar, token) {
-	return grammars[grammar].categories.some((category) => category === token);
+/**
+ * The kind of discrepancy `token` (lowercased) is on `grammar`'s issue, by its name or another (see `reports`), if it's one.
+ * @type {(grammar: Report | 'any', token: string) => AnyCategory | undefined}
+ */
+function categoryOf(grammar, token) {
+	const { categories, aliases } = grammars[grammar];
+	return categories.find((category) => category === token) ?? aliases.get(token);
 }
 
 /**
@@ -120,7 +132,7 @@ function isCategory(grammar, token) {
  * @type {(token: string) => boolean}
  */
 export function isKindName(token) {
-	return isCategory('any', token);
+	return !!categoryOf('any', token);
 }
 
 /**
@@ -166,11 +178,16 @@ export function legend({ heading = true, report = 'workflows' } = {}) {
 			'- `/fix <filters>`: in each repository this report covers that matches, change its default branch’s classic protection, through GitHub’s API (with no PR), to match the fleet’s consensus (and what its account’s defaults pin), and to require the checks the workflow templates run; everything else about it (eg, who can push, and the other checks it requires) is kept as it is.',
 			'- `/dry-run fix <filters>`: reply with what `/fix` would change, without changing anything.',
 			'',
-			'At least one filter is required. Each is, case-insensitively, a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy (`unprotected`, `settings`, or `checks`). Only the kinds of discrepancy given (any one of them) are fixed, in the repositories that match. There’s no `/merge`, since there are no PRs. For example:',
+			'At least one filter is required. Each is, case-insensitively, a repository (`owner/name`), an account (`owner/*`), or a kind of discrepancy: `unprotected` (or `protected`), `settings` (every setting), `checks`, or a single setting, as the consensus table names it:',
+			'',
+			`${protectionFields.map(code).join(', ')}.`,
+			'',
+			'Only the kinds of discrepancy given (any one of them) are fixed, in the repositories that match. A review setting is only fixed where reviews are required, and `strict` only where status checks are, unless the same command also requires them (eg, `reviews required_approving_review_count`, or `checks strict`). There’s no `/merge`, since there are no PRs. For example:',
 			'',
 			'- `/dry-run fix owner/*`: what fixing everything in `owner`’s repositories would do',
 			'- `/fix owner/name checks`: add only the missing required checks, in only `owner/name`',
 			'- `/fix owner/* other-owner/* unprotected`: protect the unprotected default branches of `owner`’s and `other-owner`’s repositories',
+			'- `/fix owner/* allow_deletions lock_branch`: fix only `allow_deletions` and `lock_branch`, in `owner`’s repositories',
 			'',
 			'Only people with write access to this repository can run them.',
 		].join('\n');
@@ -254,9 +271,10 @@ export function parseCommand(body, grammar = 'workflows') {
 	const elsewhere = [];
 	tokens.forEach((raw) => {
 		const token = raw.toLowerCase();
+		const category = categoryOf(grammar, token);
 		const account = accountPattern.exec(token)?.groups?.owner;
-		if (isCategory(grammar, token)) {
-			filters.categories.add(token);
+		if (category) {
+			filters.categories.add(category);
 		} else if (grammars[grammar].files && workflowPattern.test(token)) {
 			filters.files.add(token);
 		} else if (account) {
@@ -266,7 +284,7 @@ export function parseCommand(body, grammar = 'workflows') {
 			filters.accounts.add(token);
 		} else if (repositoryPattern.test(token)) {
 			filters.repositories.add(token);
-		} else if (isCategory('any', token) || workflowPattern.test(token)) {
+		} else if (categoryOf('any', token) || workflowPattern.test(token)) {
 			elsewhere.push(raw);
 		} else {
 			unknown.push(raw);
@@ -280,7 +298,7 @@ export function parseCommand(body, grammar = 'workflows') {
 		/** @type {Map<Report, string[]>} */
 		const others = new Map();
 		elsewhere.forEach((raw) => {
-			const kind = reportKinds.find((k) => isCategory(k, raw.toLowerCase())) ?? 'workflows';
+			const kind = reportKinds.find((k) => categoryOf(k, raw.toLowerCase())) ?? 'workflows';
 			others.set(kind, (others.get(kind) ?? []).concat(raw));
 		});
 		const where = Array.from(others, ([kind, given]) => `${given.map(quote).join(', ')} ${given.length === 1 ? 'is a filter' : 'are filters'} only on the ${reportNames[kind]}’s issue`);
