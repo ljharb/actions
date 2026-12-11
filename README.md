@@ -5,6 +5,8 @@ GitHub actions I use for CI.
 
 Its `scripts` job checks out and installs once, then runs `npm run pretest`, `npm run posttest`, the `engines` check (`npx ls-engines`, unless `skip-engines`), and `npm run prepublishOnly`, `prepublish`, and `postpublish`, at the same time, as [parallel steps](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsparallel), since none of them changes the tree. Each step records its exit code instead of failing, so the others always finish; then the `pretest`, `posttest`, `engines`, and `prepublish` jobs each report one of them, so each still has its own check (eg, `tests / engines`), and `scripts` fails if any of them did. `npm pack` changes the tree (its `prepack` can rewrite `.npmignore`, or build), so `pack` is still a job of its own.
 
+A package whose `package.json` has no `pretest` script (or an empty one) doesn't run it, and its `pretest` job is skipped; likewise `posttest`. [A skipped job reports its status as “Success”](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions), so it doesn't keep a PR from merging even when its check is required. When `scripts` can't tell (eg, it fails before it reads `package.json`), both jobs run, and fail.
+
 ## `cache-mode`
 
 The reusable workflows declare a least-privilege [`cache-mode`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#cache-mode) on each job.

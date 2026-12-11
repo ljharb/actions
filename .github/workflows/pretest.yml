@@ -78,6 +78,8 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [determine-node-version]
     outputs:
+      has-pretest: ${{ steps.has.outputs.pretest }}
+      has-posttest: ${{ steps.has.outputs.posttest }}
       pretest: ${{ steps.pretest.outputs.status }}
       posttest: ${{ steps.posttest.outputs.status }}
       engines: ${{ steps.engines.outputs.status }}
@@ -106,17 +108,32 @@ jobs:
         with:
           node-version: ${{ needs.determine-node-version.outputs.node-version }}
 
+      # this runs on whatever node the package supports, so it's ES5
+      - name: 'which of `pretest` and `posttest` the package has'
+        id: has
+        run: |
+          node -e "
+            var scripts = require('./package.json').scripts || {};
+            ['pretest', 'posttest'].forEach(function (name) {
+              var script = scripts[name];
+              console.log(name + '=' + (typeof script === 'string' && script !== ''));
+            });
+          " >> "${GITHUB_OUTPUT}"
+          cat "${GITHUB_OUTPUT}"
+
       # these only read the tree, so they share one checkout and install;
       # each records its exit code instead of failing, and a job of its own reports it as its own check
       - parallel:
           - name: pretest
             id: pretest
+            if: ${{ steps.has.outputs.pretest == 'true' }}
             run: |
               set +e
               npm run pretest
               echo "status=$?" >> "${GITHUB_OUTPUT}"
           - name: posttest
             id: posttest
+            if: ${{ steps.has.outputs.posttest == 'true' }}
             run: |
               set +e
               npm run posttest
@@ -144,15 +161,17 @@ jobs:
 
       - name: 'fail if any of them failed'
         env:
-          PRETEST: ${{ steps.pretest.outputs.status }}
-          POSTTEST: ${{ steps.posttest.outputs.status }}
+          PRETEST: ${{ steps.pretest.outputs.status || '0' }}
+          POSTTEST: ${{ steps.posttest.outputs.status || '0' }}
           ENGINES: ${{ steps.engines.outputs.status || '0' }}
           PREPUBLISH: ${{ steps.prepublish.outputs.status }}
         run: test "${PRETEST}${POSTTEST}${ENGINES}${PREPUBLISH}" = 0000
 
+  # skipped (which passes, even as a required check) only when `scripts` found no such script:
+  # when it couldn't tell (eg, it failed first), this runs, and fails
   pretest:
     needs: [scripts]
-    if: ${{ ! cancelled() }}
+    if: ${{ ! cancelled() && needs.scripts.outputs.has-pretest != 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - env:
@@ -162,7 +181,7 @@ jobs:
 
   posttest:
     needs: [scripts]
-    if: ${{ ! cancelled() }}
+    if: ${{ ! cancelled() && needs.scripts.outputs.has-posttest != 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - env:

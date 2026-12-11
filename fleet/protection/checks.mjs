@@ -18,6 +18,7 @@ import { loadTemplate, templateFor } from '../drift/template.mjs';
 /**
  * Each template's jobs whose checks a PR has to pass (see `Required`): written out, rather than read from the workflows, since only these are meant to be required, which a test keeps in step with the templates and this repo's reusable workflows.
  * Not a job a matrix makes (whose names change with node's releases), nor one whose failure doesn't fail its workflow, nor one that may never run (eg, `node.yml`'s `vlt-latest` and `bun-latest`): `node.yml`'s `node` job is the one that says whether all of them passed.
+ * A job its `if:` skips (eg, `pretest.yml`'s `pretest`, for a package with no `pretest` script) still reports its check, as skipped, which passes, so it can be required.
  * Nor `rebase.yml`'s or `require-allow-edits.yml`'s: they run on `pull_request_target`, whose checks may not be on a PR's head commit.
  * @type {Record<string, readonly Required[]>}
  */
