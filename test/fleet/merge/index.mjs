@@ -264,7 +264,7 @@ test('fleet/merge: failures that `continue-on-error` hides never keep a queued P
 			},
 			...extra,
 		],
-		runs: [{ id: 7, check_suite_id: 70, jobs: [] }], // eslint-disable-line camelcase
+		runs: [{ id: 7, check_suite_id: 70 }], // eslint-disable-line camelcase
 	});
 	const { status, requests } = run(t, {
 		queue: queue(entry('ljharb/g', 1, { commentId: 66 }), entry('ljharb/h', 1, { commentId: 66 })),

@@ -104,19 +104,8 @@ function checkRun(name, conclusion, extra = {}) {
 		name,
 		status: 'completed',
 		conclusion,
-		url: `https://api.github.com/repos/o/r/check-runs/${name}`,
 		app: { slug: 'some-ci' },
 		...extra,
-	};
-}
-
-/** @type {(name: string, steps: Record<string, unknown>[], runId?: number) => Record<string, unknown>} */
-function job(name, steps, runId = 7) {
-	return {
-		name,
-		check_run_url: `https://api.github.com/repos/o/r/check-runs/${name}`, // eslint-disable-line camelcase
-		steps,
-		run_id: runId, // eslint-disable-line camelcase
 	};
 }
 
@@ -158,7 +147,7 @@ test('ciStatus: pending', async (t) => {
 	await ['requested', 'queued', 'pending', 'waiting', 'in_progress'].reduce(
 		async (previous, status) => {
 			await previous;
-			t.deepEqual(await classify(t, { checkRuns: [checkRun('a', 'success')], runs: [{ id: 7, jobs: [], status, conclusion: null }] }), { kind: 'pending' }, `every check run so far passed, but a workflow run on the commit is \`${status}\`, so jobs waiting on others (which have no check runs yet) may still fail`);
+			t.deepEqual(await classify(t, { checkRuns: [checkRun('a', 'success')], runs: [{ id: 7, status, conclusion: null }] }), { kind: 'pending' }, `every check run so far passed, but a workflow run on the commit is \`${status}\`, so jobs waiting on others (which have no check runs yet) may still fail`);
 		},
 		Promise.resolve(),
 	);
@@ -167,30 +156,6 @@ test('ciStatus: pending', async (t) => {
 test('ciStatus: passed', async (t) => {
 	t.deepEqual(await classify(t, { checkRuns: [checkRun('a', 'success'), checkRun('b', 'skipped')] }), { kind: 'passed' }, 'every check run a success, or skipped');
 	t.deepEqual(await classify(t, { statuses: [{ context: 'ci/x', state: 'success' }] }), { kind: 'passed' }, 'only a successful commit status');
-	t.deepEqual(
-		await classify(t, {
-			checkRuns: [checkRun('a', 'success', { app: { slug: 'github-actions' } })],
-			runs: [{ id: 7, jobs: [job('a', [{ name: 'test', conclusion: 'success' }, { name: 'optional', conclusion: 'skipped' }])] }],
-		}),
-		{ kind: 'passed' },
-		'a GitHub Actions job whose steps all passed or were skipped',
-	);
-	t.deepEqual(
-		await classify(t, {
-			checkRuns: [checkRun('a', 'success', { app: { slug: 'github-actions' } })],
-			runs: [{ id: 7, jobs: [job('a', [])] }, { id: 8, jobs: [] }],
-		}),
-		{ kind: 'passed' },
-		'a job without steps, and a run without jobs',
-	);
-	t.deepEqual(
-		await classify(t, {
-			checkRuns: [checkRun('a', 'success', { app: { slug: 'github-actions' } })],
-			runs: [{ id: 7, jobs: [{ name: 'a', check_run_url: 'https://api.github.com/repos/o/r/check-runs/a' }] }], // eslint-disable-line camelcase
-		}),
-		{ kind: 'passed' },
-		'a job without a list of steps',
-	);
 });
 
 test('ciStatus: failed', async (t) => {
@@ -208,13 +173,11 @@ test('ciStatus: failed', async (t) => {
 			runs: [
 				{
 					id: 7,
-					jobs: [],
 					name: 'CI',
 					conclusion: 'failure',
 				},
 				{
 					id: 8,
-					jobs: [],
 					name: 'Lint',
 					conclusion: 'skipped',
 				},
@@ -229,13 +192,11 @@ test('ciStatus: failed', async (t) => {
 			runs: [
 				{
 					id: 7,
-					jobs: [],
 					name: null,
 					conclusion: null,
 				},
 				{
 					id: 8,
-					jobs: [],
 					name: '',
 					conclusion: 'action_required',
 				},
@@ -311,7 +272,7 @@ test('ciStatus: check suites', async (t) => {
 	t.deepEqual(
 		await classify(t, {
 			checkRuns: quiet,
-			runs: [{ id: 1, jobs: [], updated_at: justNow }], // eslint-disable-line camelcase
+			runs: [{ id: 1, updated_at: justNow }], // eslint-disable-line camelcase
 			checkSuites: stuckSuites,
 		}),
 		{ kind: 'pending' },
@@ -354,7 +315,6 @@ test('ciStatus: a step whose failure `continue-on-error` hides', async (t) => {
 				checkRun('test', 'success', { ...actions, annotations: [{ annotation_level: 'notice', message: 'fyi' }, { annotation_level: 'failure', message: 'Process completed with exit code 1.' }] }), // eslint-disable-line camelcase
 				checkRun('other', 'success', { annotations: [{ annotation_level: 'failure', message: 'not from GitHub Actions' }] }), // eslint-disable-line camelcase
 			],
-			runs: [{ id: 7, jobs: [job('test', [{ name: 'flaky', conclusion: 'success', status: 'completed' }])] }],
 		}),
 		{ kind: 'passed', optional: [f('test', 'Process completed with exit code 1.')] },
 		'a hidden failure, which only its check run’s `failure` annotation shows, never fails CI, as GitHub doesn’t count it either, but is noted; only GitHub Actions’ check runs’ annotations count',
@@ -362,7 +322,6 @@ test('ciStatus: a step whose failure `continue-on-error` hides', async (t) => {
 	t.deepEqual(
 		await classify(t, {
 			checkRuns: [checkRun('test', 'success', { ...actions, annotations: [{ annotation_level: 'failure', message: `  ${'x'.repeat(120)}\nsecond line` }, { annotation_level: 'failure', message: null }] })], // eslint-disable-line camelcase
-			runs: [{ id: 7, jobs: [job('test', [])] }],
 		}),
 		{ kind: 'passed', optional: [f('test', `${'x'.repeat(99)}…`, '')] },
 		'each one, by the first line of its message, shortened, all in its job’s one note',
@@ -375,7 +334,6 @@ test('ciStatus: a step whose failure `continue-on-error` hides', async (t) => {
 					checkRun('b', 'success', { ...actions, output: {} }),
 					checkRun('c', 'success', actions),
 				],
-				runs: [{ id: 7, jobs: [job('a', []), job('b', []), job('c', [])] }],
 			},
 		},
 	});
@@ -385,52 +343,17 @@ test('ciStatus: a step whose failure `continue-on-error` hides', async (t) => {
 		ci: {
 			h1: {
 				checkRuns: [checkRun('a', 'success', { ...actions, annotations: Array.from({ length: 150 }, (_, i) => ({ annotation_level: i === 149 ? 'failure' : 'warning', message: `m${i}` })) })], // eslint-disable-line camelcase
-				runs: [{ id: 7, jobs: [job('a', [])] }],
 			},
 		},
 	});
 	t.deepEqual(await ciStatus(octokit, commit), { kind: 'passed', optional: [f('a', 'm149')] }, 'an annotation past the first page is noted');
 	t.deepEqual(paging.filter((r) => r.path.includes('/annotations')).map((r) => r.path), ['/repos/o/r/check-runs/1/annotations?per_page=100', '/repos/o/r/check-runs/1/annotations?per_page=100&page=2'], 'reading every page of them, 100 at a time');
-	// should the API ever report a hidden step's own failure, that's noted too
-	t.deepEqual(
-		await classify(t, {
-			checkRuns: [checkRun('test', 'success', actions), checkRun('other', 'success')],
-			runs: [{ id: 7, jobs: [job('test', [{ name: 'flaky', conclusion: 'failure', status: 'completed' }, { name: 'after', conclusion: 'success' }])] }],
-		}),
-		{ kind: 'passed', optional: [f('test', 'step flaky: failure')] },
-		'a step whose own conclusion is a failure, in a job that succeeded, is noted',
-	);
-	t.deepEqual(
-		await classify(t, {
-			checkRuns: [checkRun('test', 'success', actions)],
-			runs: [{ id: 7, jobs: [job('test', [{ name: 'a', conclusion: 'success', outcome: 'failure' }, { name: 'b', conclusion: 'timed_out' }, { name: 'c', conclusion: 'cancelled' }])] }],
-		}),
-		{ kind: 'passed', optional: [f('test', 'step a: failure', 'step b: timed_out', 'step c: cancelled')] },
-		'a step’s `outcome` counts too, as do timing out and being cancelled',
-	);
-	t.deepEqual(
-		await classify(t, {
-			checkRuns: [checkRun('test', 'success', { ...actions, annotations: [{ annotation_level: 'failure', message: 'boom' }] })], // eslint-disable-line camelcase
-			runs: [{ id: 7, jobs: [job('elsewhere', [{ name: 'a', conclusion: 'failure' }])] }],
-		}),
-		{ kind: 'passed', optional: [f('test', 'boom')] },
-		'a GitHub Actions check run whose job can’t be found succeeded, as GitHub says: only its annotations are noted',
-	);
-	t.deepEqual(
-		await classify(t, {
-			checkRuns: [checkRun('test', 'success')],
-			runs: [{ id: 7, jobs: [job('test', [{ name: 'a', conclusion: 'failure' }])] }],
-		}),
-		{ kind: 'passed' },
-		'only GitHub Actions’ check runs have jobs whose steps are inspected',
-	);
 	t.deepEqual(
 		await classify(t, {
 			checkRuns: [
 				checkRun('test', 'success', { ...actions, annotations: [{ annotation_level: 'failure', message: 'hidden' }] }), // eslint-disable-line camelcase
 				checkRun('real', 'failure'),
 			],
-			runs: [{ id: 7, jobs: [job('test', [])] }],
 		}),
 		{
 			kind: 'failed',
@@ -448,23 +371,21 @@ test('ciStatus: a step whose failure `continue-on-error` hides', async (t) => {
 					checkRun('real', 'failure'),
 					checkRun('slow', null, { status: 'in_progress' }),
 				],
-				runs: [{ id: 7, jobs: [job('test', [])] }],
 			},
 		},
 	});
 	t.deepEqual(await ciStatus(octokit, commit), { kind: 'failed', failures: [f('real', 'failure')], files: [] }, 'a real failure fails CI while something’s still pending, with nothing noted yet');
-	t.notOk(early.some((r) => (/\/(?:jobs|annotations)\b/).test(r.path)), 'without inspecting any job’s steps');
+	t.notOk(early.some((r) => (/\/(?:jobs|annotations)\b/).test(r.path)), 'without reading any check run’s annotations');
 });
 
 test('ciStatus: a job whose failure `continue-on-error` hides', async (t) => {
 	/** @type {(id: number, conclusion: string | null, extra?: Record<string, unknown>) => Record<string, unknown>} */
 	const actionsRun = (id, conclusion, extra = {}) => checkRun(`job ${id}`, conclusion, { id, app: { slug: 'github-actions' }, check_suite: { id: 500 }, ...extra }); // eslint-disable-line camelcase
-	/** @type {(extra?: Record<string, unknown>) => { id: number, jobs: Record<string, unknown>[] } & Record<string, unknown>} */
+	/** @type {(extra?: Record<string, unknown>) => { id: number } & Record<string, unknown>} */
 	const workflowRun = (extra = {}) => ({
 		id: 8,
 		path: '.github/workflows/node-aught.yml',
 		check_suite_id: 500, // eslint-disable-line camelcase
-		jobs: [],
 		...extra,
 	});
 	// as GitHub reports a job whose `continue-on-error` hides its failure: its job and check run failed, but its workflow run (and that run's check suite) succeeded
@@ -525,7 +446,7 @@ test('ciStatus: a job whose failure `continue-on-error` hides', async (t) => {
 		},
 	});
 	t.deepEqual(await ciStatus(octokit, commit), { kind: 'pending' }, 'one whose workflow run is still running can’t yet be told from one that fails it, so CI is pending until that run completes');
-	t.notOk(running.some((r) => (/\/(?:jobs|annotations)\b/).test(r.path)), 'without inspecting any job’s steps yet');
+	t.notOk(running.some((r) => (/\/(?:jobs|annotations)\b/).test(r.path)), 'without reading any check run’s annotations yet');
 	t.deepEqual(
 		await classify(t, {
 			checkRuns: [actionsRun(1, 'failure'), checkRun('real', 'failure')],
@@ -542,23 +463,16 @@ test('ciStatus: each failure, and each note, once', async (t) => {
 	const actionsRun = (id, suiteID, name, conclusion, annotations) => checkRun(name, conclusion, {
 		...actions,
 		id,
-		url: `https://api.github.com/repos/o/r/check-runs/${id}`,
 		check_suite: { id: suiteID }, // eslint-disable-line camelcase
 		annotations: annotations.map((message) => ({ annotation_level: 'failure', message })), // eslint-disable-line camelcase
 	});
-	/** @type {(id: number, suiteID: number, path: string, jobs: [number, string][], conclusion?: string) => { id: number, jobs: Record<string, unknown>[] } & Record<string, unknown>} */
-	const workflowRun = (id, suiteID, path, jobs, conclusion = 'success') => ({
+	/** @type {(id: number, suiteID: number, path: string, conclusion?: string) => { id: number } & Record<string, unknown>} */
+	const workflowRun = (id, suiteID, path, conclusion = 'success') => ({
 		id,
 		path,
 		check_suite_id: suiteID, // eslint-disable-line camelcase
 		conclusion,
 		name: 'Tests',
-		jobs: jobs.map(([checkRunID, name]) => ({
-			name,
-			check_run_url: `https://api.github.com/repos/o/r/check-runs/${checkRunID}`, // eslint-disable-line camelcase
-			steps: [],
-			run_id: id, // eslint-disable-line camelcase
-		})),
 	});
 	const aught = '.github/workflows/node-aught.yml';
 	// as tape-testing/tape#625 had: one run of a workflow for a `push`, and another for a `pull_request`, on the same head commit, each with the same hidden failures in the same jobs, but not quite the same messages
@@ -572,9 +486,9 @@ test('ciStatus: each failure, and each note, once', async (t) => {
 				actionsRun(5, 300, 'tests / non-latest - 8.7', 'success', ['Process completed with exit code 1.', 'should be equivalent']),
 			],
 			runs: [
-				workflowRun(10, 100, aught, [[1, 'tests / non-latest - 0.9'], [2, 'tests / non-latest - 8.7']]),
-				workflowRun(20, 200, `${aught}@refs/pull/625/merge`, [[3, 'tests / non-latest - 0.9'], [4, 'tests / non-latest - 8.7']]),
-				workflowRun(30, 300, '.github/workflows/other.yml', [[5, 'tests / non-latest - 8.7']]),
+				workflowRun(10, 100, aught),
+				workflowRun(20, 200, `${aught}@refs/pull/625/merge`),
+				workflowRun(30, 300, '.github/workflows/other.yml'),
 			],
 		}),
 		{
@@ -594,9 +508,9 @@ test('ciStatus: each failure, and each note, once', async (t) => {
 				actionsRun(3, 300, 'tests / build', 'cancelled', []),
 			],
 			runs: [
-				workflowRun(10, 100, aught, [], 'failure'),
-				workflowRun(20, 200, aught, [], 'failure'),
-				workflowRun(30, 300, aught, [], 'failure'),
+				workflowRun(10, 100, aught, 'failure'),
+				workflowRun(20, 200, aught, 'failure'),
+				workflowRun(30, 300, aught, 'failure'),
 			],
 		}),
 		{
@@ -637,19 +551,21 @@ test('ciStatus: every page', async (t) => {
 	t.equal(new URLSearchParams(requests[1].path.split('?')[1]).get('filter'), 'latest', 'only the latest run of each check');
 	t.equal(new URLSearchParams(requests[0].path.split('?')[1]).get('head_sha'), 'h1', 'and every workflow run on the commit');
 
-	const jobs = setup(t, {
+	const matrix = setup(t, {
 		ci: {
 			h1: {
-				checkRuns: [checkRun('j149', 'success', { app: { slug: 'github-actions' } })],
-				runs: [{ id: 7, jobs: Array.from({ length: 150 }, (_, i) => job(`j${i}`, [{ name: 'x', conclusion: i === 149 ? 'failure' : 'success' }])) }],
+				checkRuns: Array.from({ length: 150 }, (_, i) => checkRun(`j${i}`, 'success', {
+					id: i + 1,
+					app: { slug: 'github-actions' },
+					check_suite: { id: 70 }, // eslint-disable-line camelcase
+					annotations: i === 149 ? [{ annotation_level: 'failure', message: 'Process completed with exit code 1.' }] : [], // eslint-disable-line camelcase
+				})),
+				runs: [{ id: 7, path: '.github/workflows/node-tens.yml', check_suite_id: 70 }], // eslint-disable-line camelcase
 			},
 		},
 	});
-	t.deepEqual(await ciStatus(octokit, commit), { kind: 'passed', optional: [f('j149', 'step x: failure')] }, 'a job past the first page is inspected');
-	const jobRequests = jobs.filter((r) => (/\/jobs\?/).test(r.path));
-	t.equal(jobRequests.length, 2, 'reading every page of jobs');
-	t.equal(new URLSearchParams(jobRequests[0].path.split('?')[1]).get('filter'), 'latest', 'of the latest attempt');
-	t.equal(new URLSearchParams(jobs.find((r) => (/\/actions\/runs\?/).test(r.path))?.path.split('?')[1]).get('head_sha'), 'h1', 'of the workflow runs on the head commit');
+	t.deepEqual(await optionalFailures(octokit, commit), [{ file: '.github/workflows/node-tens.yml', job: 'j149', messages: ['Process completed with exit code 1.'] }], 'a large matrix’s job past the first page of check runs has its failure annotation noted, in its check suite’s run’s workflow file');
+	t.notOk(matrix.some((r) => (/\/jobs\b/).test(r.path)), 'without listing any workflow run’s jobs, which GitHub often fails, with an HTTP 502, for a large matrix');
 });
 
 test('ciStatus: the workflow files that failed', async (t) => {
@@ -658,12 +574,12 @@ test('ciStatus: the workflow files that failed', async (t) => {
 		await classify(t, {
 			checkRuns: [checkRun('a', 'success')],
 			runs: [
-				{ id: 1, conclusion: 'failure', path: '.github/workflows/node-pretest.yml', jobs: [] },
-				{ id: 2, conclusion: 'failure', path: '.github/workflows/node-aught.yml@refs/pull/1/merge', jobs: [] },
-				{ id: 3, conclusion: 'failure', path: 'dynamic/github-code-scanning/codeql', jobs: [] },
-				{ id: 4, conclusion: 'failure', jobs: [] },
-				{ id: 5, conclusion: 'success', path: '.github/workflows/passing.yml', jobs: [] },
-				{ id: 6, conclusion: 'failure', path: '.github/workflows/node-pretest.yml', jobs: [] },
+				{ id: 1, conclusion: 'failure', path: '.github/workflows/node-pretest.yml' },
+				{ id: 2, conclusion: 'failure', path: '.github/workflows/node-aught.yml@refs/pull/1/merge' },
+				{ id: 3, conclusion: 'failure', path: 'dynamic/github-code-scanning/codeql' },
+				{ id: 4, conclusion: 'failure' },
+				{ id: 5, conclusion: 'success', path: '.github/workflows/passing.yml' },
+				{ id: 6, conclusion: 'failure', path: '.github/workflows/node-pretest.yml' },
 			],
 		}),
 		{
@@ -678,27 +594,28 @@ test('ciStatus: the workflow files that failed', async (t) => {
 		ci: {
 			h1: {
 				checkRuns: [
-					checkRun('engines', 'success', { ...actions, annotations: [{ annotation_level: 'failure', message: 'Process completed with exit code 1.' }] }), // eslint-disable-line camelcase
-					checkRun('fine', 'success', actions),
-					checkRun('lost', 'success', { ...actions, id: 40, annotations: [{ annotation_level: 'failure', message: 'lost' }] }), // eslint-disable-line camelcase
-					checkRun('nowhere', 'success', actions),
+					checkRun('engines', 'success', { ...actions, check_suite: { id: 499 }, annotations: [{ annotation_level: 'failure', message: 'Process completed with exit code 1.' }] }), // eslint-disable-line camelcase
+					checkRun('fine', 'success', { ...actions, check_suite: { id: 499 } }), // eslint-disable-line camelcase
+					checkRun('lost', 'success', { ...actions, id: 40, check_suite: { id: 999 }, annotations: [{ annotation_level: 'failure', message: 'lost' }] }), // eslint-disable-line camelcase
+					checkRun('suiteless', 'success', { ...actions, id: 41, annotations: [{ annotation_level: 'failure', message: 'suiteless' }] }), // eslint-disable-line camelcase
 					checkRun('optional', 'failure', { ...actions, check_suite: { id: 500 } }), // eslint-disable-line camelcase
 					checkRun('unknown', 'failure', { ...actions, check_suite: { id: 501 } }), // eslint-disable-line camelcase
 				],
 				runs: [
-					{ id: 8, path: '.github/workflows/node-pretest.yml', jobs: [job('engines', [], 8), job('fine', [], 8)] },
-					{ id: 9, path: '.github/workflows/other.yml', jobs: [job('lost', [], 10), job('nowhere', [{ name: 'a', conclusion: 'failure' }], 99)] },
+					{
+						id: 8,
+						path: '.github/workflows/node-pretest.yml',
+						check_suite_id: 499, // eslint-disable-line camelcase
+					},
 					{
 						id: 11,
 						path: '.github/workflows/node-aught.yml@refs/pull/1/merge',
 						check_suite_id: 500, // eslint-disable-line camelcase
-						jobs: [],
 					},
 					{
 						id: 12,
 						path: 'dynamic/github-code-scanning/codeql',
 						check_suite_id: 501, // eslint-disable-line camelcase
-						jobs: [],
 					},
 				],
 			},
@@ -711,9 +628,9 @@ test('ciStatus: the workflow files that failed', async (t) => {
 			{ file: null, job: 'unknown', messages: ['failure'] },
 			{ file: '.github/workflows/node-pretest.yml', job: 'engines', messages: ['Process completed with exit code 1.'] },
 			{ file: null, job: 'lost', messages: ['lost'] },
-			{ file: null, job: 'nowhere', messages: ['step a: failure'] },
+			{ file: null, job: 'suiteless', messages: ['suiteless'] },
 		],
-		'each job’s failure that `continue-on-error` hides, by job: a job’s own (its workflow file is its check suite’s run’s), then its steps’ (its job’s run’s), with no file when that’s not known, or isn’t a workflow file',
+		'each job’s failure that `continue-on-error` hides, by job: a job’s own, then its steps’ (each with the workflow file of the run in its check run’s check suite), with no file when there’s no such run, or its path isn’t a workflow file’s',
 	);
 });
 
@@ -731,7 +648,6 @@ test('ciStatus: a failed check run’s workflow file is that of the workflow run
 					conclusion: 'success',
 					path: '.github/workflows/node-pretest.yml',
 					check_suite_id: 500, // eslint-disable-line camelcase
-					jobs: [],
 				},
 			],
 		}),
@@ -798,7 +714,7 @@ test('assess', async (t) => {
 		ci: {
 			h1: {
 				checkRuns: [checkRun('a', 'failure', { app: { slug: 'github-actions' }, check_suite: { id: 5 } })], // eslint-disable-line camelcase
-				runs: [{ id: 7, check_suite_id: 5, jobs: [] }], // eslint-disable-line camelcase
+				runs: [{ id: 7, check_suite_id: 5 }], // eslint-disable-line camelcase
 			},
 		},
 	});

@@ -9,7 +9,7 @@ import { optionalFailures } from '../lib/ci.mjs';
  * @typedef {{ repository: string, private: boolean, head: string, jobs: OptionalFailure[] } | { repository: string, private: boolean, error: string }} Checked
  */
 
-// reading a branch's tip, and every check suite, check run (and its annotations), workflow run and job, and commit status on it
+// reading a branch's tip, and every check suite, check run (and its annotations), workflow run, and commit status on it
 /** @type {Record<string, string>} */
 export const permissions = {
 	contents: 'read',

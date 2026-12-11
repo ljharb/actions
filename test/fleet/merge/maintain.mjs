@@ -272,13 +272,12 @@ function failedIn(head, files) {
 				name: 'Tests: pretest/posttest',
 				path: file,
 				conclusion: 'failure',
-				jobs: [],
 			})),
 		},
 	};
 }
 
-/** @typedef {{ checkRuns: Record<string, unknown>[], runs: ({ id: number, jobs: Record<string, unknown>[] } & Record<string, unknown>)[] }} Runs */
+/** @typedef {{ checkRuns: Record<string, unknown>[], runs: ({ id: number } & Record<string, unknown>)[] }} Runs */
 
 /** @typedef {'failed' | 'optional' | 'hidden' | 'passed'} JobOutcome */
 
@@ -288,8 +287,6 @@ function failedIn(head, files) {
  */
 function actionsRun(id, file, jobs, extra = {}) {
 	const names = Object.keys(jobs);
-	/** @type {(i: number) => string} */
-	const url = (i) => `https://api.github.com/repos/ljharb/r/check-runs/${id + i + 1}`;
 	return {
 		checkRuns: names.map((name, i) => ({
 			id: id + i + 1,
@@ -298,7 +295,6 @@ function actionsRun(id, file, jobs, extra = {}) {
 			conclusion: jobs[name] === 'failed' || jobs[name] === 'optional' ? 'failure' : 'success',
 			app: { slug: 'github-actions' },
 			check_suite: { id }, // eslint-disable-line camelcase
-			url: url(i),
 			annotations: jobs[name] === 'hidden'
 				? [{ annotation_level: 'failure', message: 'Process completed with exit code 1.' }] // eslint-disable-line camelcase
 				: [],
@@ -310,7 +306,6 @@ function actionsRun(id, file, jobs, extra = {}) {
 				check_suite_id: id, // eslint-disable-line camelcase
 				conclusion: names.some((name) => jobs[name] === 'failed') ? 'failure' : 'success',
 				...extra,
-				jobs: names.map((name, i) => ({ name, check_run_url: url(i), steps: [], run_id: id })), // eslint-disable-line camelcase
 			},
 		],
 	};
@@ -1335,14 +1330,14 @@ test('maintain: a `fleet/workflows` PR whose CI fails only as its base’s tip�
 	const regular = await scenario(
 		{
 			checkRuns: [{ id: 210, name: 'tests / 8.x', status: 'completed', conclusion: 'failure', check_suite: { id: 600 } }], // eslint-disable-line camelcase
-			runs: [{ id: 211, path: aught, conclusion: 'failure', check_suite_id: 600, jobs: [] }], // eslint-disable-line camelcase
+			runs: [{ id: 211, path: aught, conclusion: 'failure', check_suite_id: 600 }], // eslint-disable-line camelcase
 		},
 		{
 			checkRuns: [
 				{ id: 110, name: 'tests / 8.x', status: 'completed', conclusion: 'failure', check_suite: { id: 500 } }, // eslint-disable-line camelcase
 				{ id: 112, name: 'elsewhere', status: 'completed', conclusion: 'failure', check_suite: { id: 999 } }, // eslint-disable-line camelcase
 			],
-			runs: [{ id: 111, path: aught, conclusion: 'failure', check_suite_id: 500, jobs: [] }], // eslint-disable-line camelcase
+			runs: [{ id: 111, path: aught, conclusion: 'failure', check_suite_id: 500 }], // eslint-disable-line camelcase
 		},
 	);
 	t.deepEqual(comments(regular.result.requests).map((c) => c.split('\n')[1]), [`Every workflow file that failed on this PR’s head commit (\`.github/workflows/node-aught.yml\`) fails the same way on \`main\`’s head commit (\`${regular.mainTip}\`), so the App has nothing to restore: it needs a person to look at it.`], 'as with a failed run, and a failed job in its check suite; a failure in no workflow file isn’t compared');
@@ -1387,7 +1382,7 @@ test('maintain: a `fleet/workflows` PR whose CI fails only as its base’s tip�
 	/** @type {(id: number, suite: number) => Runs} */
 	const broken = (id, suite) => ({
 		checkRuns: [{ id, name: 'tests / engines', status: 'completed', conclusion: 'failure', check_suite: { id: suite } }], // eslint-disable-line camelcase
-		runs: [{ id: id + 1, path: pretest, conclusion: 'failure', check_suite_id: suite, jobs: [] }], // eslint-disable-line camelcase
+		runs: [{ id: id + 1, path: pretest, conclusion: 'failure', check_suite_id: suite }], // eslint-disable-line camelcase
 	});
 	const optional = await scenario(together(broken(400, 600), actionsRun(300, aught, { 'tests / non-latest - 8.x': 'passed' })), together(broken(150, 500), actionsRun(100, aught, { 'tests / non-latest - 8.x': 'hidden', 'tests / non-latest - 0.9': 'optional', 'tests / latest': 'passed' })));
 	t.deepEqual(comments(optional.result.requests).map((c) => c.split('\n')[1]), [`Every workflow file that failed on this PR’s head commit (\`.github/workflows/node-pretest.yml\`) fails the same way on \`main\`’s head commit (\`${optional.mainTip}\`), so the App has nothing to restore: it needs a person to look at it.`], 'failures of its own that `continue-on-error` hides, of a step or of a job, are never the PR’s, so with only its base’s real failures besides, it needs a person');
@@ -1401,9 +1396,9 @@ test('maintain: a `fleet/workflows` PR whose CI fails only as its base’s tip�
 	const unstarted = await scenario(
 		{
 			checkRuns: [{ id: 210, name: 'tests / 8.x', status: 'completed', conclusion: 'failure', check_suite: { id: 600 } }], // eslint-disable-line camelcase
-			runs: [{ id: 211, path: aught, conclusion: 'failure', check_suite_id: 600, jobs: [] }], // eslint-disable-line camelcase
+			runs: [{ id: 211, path: aught, conclusion: 'failure', check_suite_id: 600 }], // eslint-disable-line camelcase
 		},
-		{ checkRuns: [], runs: [{ id: 111, path: aught, conclusion: 'startup_failure', jobs: [] }] },
+		{ checkRuns: [], runs: [{ id: 111, path: aught, conclusion: 'startup_failure' }] },
 	);
 	t.ok(logged(unstarted.result.stdout).includes(`${prURL(unstarted.server)}: its CI failed, so restored \`skip-ls-check\` in \`node-aught.yml\`, and kept them in \`.github/ljharb-actions.json\``), 'a run of its that never got to a job (eg, for a missing required input) isn’t the same failure as one of the base’s that failed in a job, so what it removed is restored');
 	t.deepEqual(comments(unstarted.result.requests), [], 'saying nothing');

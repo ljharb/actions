@@ -10,16 +10,11 @@ import {
 /** @import { Assessment } from './merge.mjs' */
 
 const passing = new Set(['success', 'skipped']);
-const failingSteps = new Set([
-	'failure',
-	'timed_out',
-	'cancelled',
-]);
 
 /** @typedef {{ owner: string, name: string, head: string }} Commit */
 
 /** @typedef {{ id: number, name?: string | null, path?: string | null, status: string | null, conclusion: string | null, updated_at?: string | null, check_suite_id?: number }} WorkflowRun */
-/** @typedef {{ id: number, name: string, url: string, status: string, conclusion: string | null, completed_at?: string | null, check_suite?: { id: number } | null, app?: { slug?: string } | null, output?: { annotations_count?: number } }} CheckRun */
+/** @typedef {{ id: number, name: string, status: string, conclusion: string | null, completed_at?: string | null, check_suite?: { id: number } | null, app?: { slug?: string } | null, output?: { annotations_count?: number } }} CheckRun */
 /**
  * One failure of CI on a commit: what failed (`name`: eg, a check run's name), and what it says (`message`: eg, its conclusion), each as plain text; and, for a GitHub Actions workflow run's or job's, its workflow file (see `workflowFile`); for a job's, also its check run's name (`job`), which is what the same job on another commit has too; for a workflow run's own, its `conclusion` (eg, `startup_failure`, for a run that never got to any job), since that's all that tells one such failure from another.
  * @typedef {{ name: string, message: string, file: string | null, job: string | null, conclusion?: string | null }} CIFailure
@@ -45,66 +40,39 @@ function fileOf(run) {
 }
 
 /**
+ * The workflow run whose check suite `checkRun` is in, if any.
+ * @type {(runs: WorkflowRun[], checkRun: CheckRun) => WorkflowRun | undefined}
+ */
+function runOf(runs, checkRun) {
+	const suite = checkRun.check_suite?.id;
+	return suite ? runs.find((run) => run.check_suite_id === suite) : void undefined;
+}
+
+/**
  * The failures of GitHub Actions jobs that `continue-on-error` hides from their steps, and so from their jobs and check runs, which concluded as a success: a step with `continue-on-error` that fails leaves its job, and so its check run, successful.
- * GitHub's jobs API reports such a step's own `conclusion` as `success` too, so the step can't show it; but the runner still leaves a `failure` annotation (eg, “Process completed with exit code 1.”) on its job's check run, so each `failure` annotation is one. That's conservative: an `::error::` a passing step writes is one too.
- * A step whose own `conclusion` (or `outcome`, should the API ever give one) is a failure is one as well. A check run whose job can't be found has only its annotations to show.
- * Each is its job's, in the workflow file of the run that job is of (see `HiddenFailure`).
+ * GitHub's jobs API reports such a step's own `conclusion` as `success` too, so neither the step nor its job can show it (and so neither is read); but the runner still leaves a `failure` annotation (eg, “Process completed with exit code 1.”) on its job's check run, so each `failure` annotation is one. That's conservative: an `::error::` a passing step writes is one too.
+ * Each is its job's, in the workflow file of the workflow run whose check suite its check run is in (see `HiddenFailure`).
  * @type {(octokit: Octokit, commit: Commit, ci: { runs: WorkflowRun[], checkRuns: CheckRun[] }) => Promise<HiddenFailure[]>}
  */
 async function hiddenFailures(octokit, { owner, name }, { runs, checkRuns }) {
-	const passed = checkRuns.filter((run) => run.app?.slug === 'github-actions' && run.conclusion === 'success');
-	if (passed.length === 0) {
-		return [];
-	}
-	/** @type {Map<string, { run_id: number, steps?: { name: string, conclusion: string | null }[] }>} */
-	const jobs = new Map();
-	await runs.reduce(
-		async (previous, run) => {
-			await previous;
-			const runJobs = await octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, {
-				owner,
-				repo: name,
-				run_id: run.id, // eslint-disable-line camelcase
-				filter: 'latest',
-				per_page: 100, // eslint-disable-line camelcase
-			});
-			runJobs.forEach((job) => {
-				jobs.set(job.check_run_url, job);
-			});
-		},
-		Promise.resolve(),
-	);
 	/** @type {HiddenFailure[]} */
 	const hidden = [];
-	await passed.reduce(
+	await checkRuns.filter((run) => run.app?.slug === 'github-actions' && run.conclusion === 'success' && (run.output?.annotations_count ?? 0) > 0).reduce(
 		async (previous, checkRun) => {
 			await previous;
-			const job = jobs.get(checkRun.url);
-			/** @type {(message: string) => void} */
-			const fail = (message) => {
-				hidden.push({
-					file: fileOf(runs.find((run) => run.id === job?.run_id)),
-					job: checkRun.name,
-					message,
-				});
-			};
-			(job?.steps ?? []).forEach((step) => {
-				const failed = [step.conclusion, 'outcome' in step ? step.outcome : null].find((c) => typeof c === 'string' && failingSteps.has(c));
-				if (failed) {
-					fail(`step ${step.name}: ${failed}`);
-				}
+			const annotations = await octokit.paginate(octokit.rest.checks.listAnnotations, {
+				owner,
+				repo: name,
+				check_run_id: checkRun.id, // eslint-disable-line camelcase
+				per_page: 100, // eslint-disable-line camelcase
 			});
-			if ((checkRun.output?.annotations_count ?? 0) > 0) {
-				const annotations = await octokit.paginate(octokit.rest.checks.listAnnotations, {
-					owner,
-					repo: name,
-					check_run_id: checkRun.id, // eslint-disable-line camelcase
-					per_page: 100, // eslint-disable-line camelcase
+			annotations.filter((a) => a.annotation_level === 'failure').forEach((annotation) => {
+				hidden.push({
+					file: fileOf(runOf(runs, checkRun)),
+					job: checkRun.name,
+					message: excerpt(annotation.message ?? ''),
 				});
-				annotations.filter((a) => a.annotation_level === 'failure').forEach((annotation) => {
-					fail(excerpt(annotation.message ?? ''));
-				});
-			}
+			});
 		},
 		Promise.resolve(),
 	);
@@ -196,8 +164,7 @@ async function readCI(octokit, commit) {
 		if (run.status !== 'completed') {
 			pending = true;
 		} else if (!passing.has(String(run.conclusion))) {
-			const suite = run.check_suite?.id;
-			const workflowRun = suite ? runs.find((r) => r.check_suite_id === suite) : void undefined;
+			const workflowRun = runOf(runs, run);
 			const actions = run.app?.slug === 'github-actions' && workflowRun;
 			if (actions && workflowRun.conclusion === 'success' && workflowRun.status === 'completed') {
 				optional.push({
@@ -254,7 +221,7 @@ async function optionalOf(octokit, commit, ci) {
 }
 
 /**
- * Every failure on `commit`'s CI that `continue-on-error` hides, by job (see `OptionalFailure`): of a job whose `continue-on-error` let its workflow run succeed though it failed (its message is its check run's conclusion, eg `failure`), or of a step whose `continue-on-error` let its job succeed though it failed (its message is the step's, or the failure annotation it left: see `hiddenFailures`). GitHub doesn't count any of them as CI failing, so neither does `ciStatus`, nor does anything the App does about a PR whose CI failed (see `blame`).
+ * Every failure on `commit`'s CI that `continue-on-error` hides, by job (see `OptionalFailure`): of a job whose `continue-on-error` let its workflow run succeed though it failed (its message is its check run's conclusion, eg `failure`), or of a step whose `continue-on-error` let its job succeed though it failed (its message is the failure annotation it left: see `hiddenFailures`). GitHub doesn't count any of them as CI failing, so neither does `ciStatus`, nor does anything the App does about a PR whose CI failed (see `blame`).
  * A failed job whose workflow run is still running can't be told from one that will fail it yet, so it isn't one, until that run completes; whatever else is still pending doesn't keep the rest from being listed.
  * Each is only ever in a GitHub Actions workflow run (see `CIFailure`), so its workflow file is known whenever that run is.
  * @type {(octokit: Octokit, commit: Commit) => Promise<OptionalFailure[]>}

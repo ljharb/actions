@@ -37,56 +37,45 @@ function repo({
 	};
 }
 
-/** @type {(id: number, file: string, jobs: Record<string, unknown>[]) => { id: number, jobs: Record<string, unknown>[] } & Record<string, unknown>} */
-function workflowRun(id, file, jobs) {
+/** @type {(id: number, file: string) => { id: number } & Record<string, unknown>} */
+function workflowRun(id, file) {
 	return {
 		id,
 		path: file,
 		check_suite_id: id, // eslint-disable-line camelcase
-		jobs,
 	};
 }
 
-/** @type {(repository: string, id: number, name: string, conclusion: string, annotations?: string[]) => Record<string, unknown>} */
+/** @type {(id: number, name: string, conclusion: string, annotations?: string[]) => Record<string, unknown>} */
 
-function checkRun(repository, id, name, conclusion, annotations = []) {
+function checkRun(id, name, conclusion, annotations = []) {
 	return {
 		app: { slug: 'github-actions' },
 		id,
 		name,
 		status: 'completed',
 		conclusion,
-		url: `https://api.github.com/repos/${repository}/check-runs/${id}`,
 		check_suite: { id: Math.floor(id / 10) }, // eslint-disable-line camelcase
 		annotations: annotations.map((message) => ({ annotation_level: 'failure', message })), // eslint-disable-line camelcase
-	};
-}
-
-/** @type {(repository: string, id: number, runId: number) => Record<string, unknown>} */
-function failingStepJob(repository, id, runId) {
-	return {
-		check_run_url: `https://api.github.com/repos/${repository}/check-runs/${id}`, // eslint-disable-line camelcase
-		run_id: runId, // eslint-disable-line camelcase
-		steps: [{ name: 'lint', conclusion: 'failure' }],
 	};
 }
 
 /**
  * CI on a commit with a job whose `continue-on-error` hides its failure (`hidden`), in `.github/workflows/node.yml`, and one whose step's does, in two runs of `.github/workflows/tests.yml`, which say the same.
  * Each check run is in the check suite of the workflow run whose id is a tenth of its own.
- * @type {(repository: string, base: number) => CI}
+ * @type {(base: number) => CI}
  */
-function failingCI(repository, base) {
+function failingCI(base) {
 	return {
 		runs: [
-			workflowRun(base, '.github/workflows/node.yml', []),
-			workflowRun(base + 1, '.github/workflows/tests.yml', [failingStepJob(repository, (base + 1) * 10, base + 1)]),
-			workflowRun(base + 2, '.github/workflows/tests.yml@refs/pull/1/merge', [failingStepJob(repository, (base + 2) * 10, base + 2)]),
+			workflowRun(base, '.github/workflows/node.yml'),
+			workflowRun(base + 1, '.github/workflows/tests.yml'),
+			workflowRun(base + 2, '.github/workflows/tests.yml@refs/pull/1/merge'),
 		],
 		checkRuns: [
-			checkRun(repository, base * 10, 'hidden', 'failure'),
-			checkRun(repository, (base + 1) * 10, 'tests', 'success', ['Process completed with exit code 1.']),
-			checkRun(repository, (base + 2) * 10, 'tests', 'success', ['Process completed with exit code 1.']),
+			checkRun(base * 10, 'hidden', 'failure'),
+			checkRun((base + 1) * 10, 'tests', 'success', ['Process completed with exit code 1.']),
+			checkRun((base + 2) * 10, 'tests', 'success', ['Process completed with exit code 1.']),
 		],
 	};
 }
@@ -193,8 +182,8 @@ test('fleet/optional: lists the failures `continue-on-error` hides, in a new sec
 				'ljharb/secret-broken': 'sha-secret-broken',
 			},
 			ci: {
-				'sha-flaky': failingCI('ljharb/flaky', 100),
-				'sha-secret': failingCI('ljharb/secret', 200),
+				'sha-flaky': failingCI(100),
+				'sha-secret': failingCI(200),
 				'sha-secret-broken': { error: { status: 502 } },
 			},
 		},
@@ -260,7 +249,7 @@ test('fleet/optional: lists the failures `continue-on-error` hides, in a new sec
 		'',
 		`- [\`ljharb/flaky\`](${server}/ljharb/flaky/commit/sha-flaky)`,
 		`  - [\`.github/workflows/node.yml\`](${server}/ljharb/flaky/blob/sha-flaky/.github/workflows/node.yml), \`hidden\`: \`failure\``,
-		`  - [\`.github/workflows/tests.yml\`](${server}/ljharb/flaky/blob/sha-flaky/.github/workflows/tests.yml), \`tests\`: \`step lint: failure\`, \`Process completed with exit code 1.\``,
+		`  - [\`.github/workflows/tests.yml\`](${server}/ljharb/flaky/blob/sha-flaky/.github/workflows/tests.yml), \`tests\`: \`Process completed with exit code 1.\``,
 		'',
 		'</details>',
 	].join('\n');
@@ -327,7 +316,7 @@ test('fleet/optional: a dry run writes its own gist, and changes no issue', (t) 
 		},
 		{
 			refs: { 'ljharb/flaky': 'sha-flaky' },
-			ci: { 'sha-flaky': failingCI('ljharb/flaky', 100) },
+			ci: { 'sha-flaky': failingCI(100) },
 		},
 		{ 'INPUT_DRY-RUN': 'true' },
 	);
@@ -414,7 +403,7 @@ test('fleet/optional: closes the issue when nothing fails, and reopens it when s
 		},
 		{
 			refs: { 'ljharb/flaky': 'sha-flaky' },
-			ci: { 'sha-flaky': failingCI('ljharb/flaky', 100) },
+			ci: { 'sha-flaky': failingCI(100) },
 		},
 	);
 	t.equal(failing.status, 0, 'exits successfully');
@@ -486,7 +475,7 @@ test('fleet/optional: failures', (t) => {
 		},
 		{
 			refs: { 'ljharb/flaky': 'sha-flaky' },
-			ci: { 'sha-flaky': failingCI('ljharb/flaky', 100) },
+			ci: { 'sha-flaky': failingCI(100) },
 		},
 	);
 	t.equal(gistFails.status, 1, 'a gist that can’t be written fails the run');

@@ -480,10 +480,9 @@ test('fleet/commands: `/merge` notes failures that `continue-on-error` hides, wh
 			...checkRun('tests / non-latest - 0.9'),
 			id,
 			app: { slug: 'github-actions' },
-			url: `https://api.github.com/check-runs/${id}`,
 			annotations: [{ annotation_level: 'failure', message: 'Process completed with exit code 1.' }], // eslint-disable-line camelcase
 		})),
-		runs: [5, 6].map((id) => ({ id, jobs: [{ name: 'tests / non-latest - 0.9', check_run_url: `https://api.github.com/check-runs/${id}`, steps: [{ name: 'tests', conclusion: 'success' }] }] })), // eslint-disable-line camelcase
+		runs: [5, 6].map((id) => ({ id })),
 	};
 	const note = '; optional jobs failed, which doesn’t block merging (see below)';
 	const hiddenDetails = expectedDetails('ljharb/a', 1, 'optional', [['tests / non-latest - 0.9', 'Process completed with exit code 1.']]);
@@ -495,7 +494,7 @@ test('fleet/commands: `/merge` notes failures that `continue-on-error` hides, wh
 				// a job whose `continue-on-error` hides its failure: its check run failed, but its workflow run succeeded
 				'a-3': {
 					checkRuns: [{ ...checkRun('optional', 'failure'), app: { slug: 'github-actions' }, check_suite: { id: 70 } }, checkRun('tests', 'failure')], // eslint-disable-line camelcase
-					runs: [{ id: 7, check_suite_id: 70, jobs: [] }], // eslint-disable-line camelcase
+					runs: [{ id: 7, check_suite_id: 70 }], // eslint-disable-line camelcase
 				},
 			},
 		},

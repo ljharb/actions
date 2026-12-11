@@ -2,12 +2,12 @@ import nock from 'nock';
 
 /** @import { ErrorReply, Recorded } from '../../lib/helpers/github.mjs' */
 /**
- * What GitHub says about CI on one commit: its check runs, each with its annotations (from which its `output.annotations_count` is filled in, unless it has one), its check suites, its commit statuses, and the workflow runs on it (unless they say otherwise, completed as a success), each with its jobs; or `error`, for every request about it.
+ * What GitHub says about CI on one commit: its check runs, each with its annotations (from which its `output.annotations_count` is filled in, unless it has one), its check suites, its commit statuses, and the workflow runs on it (unless they say otherwise, completed as a success); or `error`, for every request about it.
  * @typedef {{
  *   checkRuns?: (Record<string, unknown> & { annotations?: Record<string, unknown>[] })[],
  *   checkSuites?: Record<string, unknown>[],
  *   statuses?: Record<string, unknown>[],
- *   runs?: ({ id: number, jobs: Record<string, unknown>[] } & Record<string, unknown>)[],
+ *   runs?: ({ id: number } & Record<string, unknown>)[],
  *   error?: ErrorReply,
  * }} CI
  */
@@ -225,18 +225,9 @@ export function mockMerge(scenario, record) {
 						status: 'completed',
 						conclusion: 'success',
 						...run,
-						jobs: void undefined,
 					})),
 					'workflow_runs',
 				);
-			}),
-		],
-		[
-			scope.get(/^\/repos\/[^/]+\/[^/]+\/actions\/runs\/\d+\/jobs(?:\?.*)?$/),
-			handle(({ url, path }) => {
-				const id = Number(path.split('/')[6].split('?')[0]);
-				const run = Object.values(scenario.ci ?? {}).flatMap((ci) => ci.runs ?? []).find((r) => r.id === id);
-				return paged(url, run?.jobs ?? [], 'jobs');
 			}),
 		],
 		[
