@@ -38,6 +38,9 @@ const decoration = 100;
 // room for a piece's note
 const pieceNote = 200;
 
+// how a piece's note starts (see `pieces`), so that a part holding one can be told apart
+export const pieceLead = '_✂️ This item is too long to fit in one part';
+
 /**
  * A unit too long for any part, as pieces that each fit in one: each is shown as its source, in a fenced block, so that nothing in it is lost, and third-party text in it stays inert however it's cut.
  * @type {(text: string, budget: number) => string[]}
@@ -58,7 +61,7 @@ function pieces(text, budget) {
 	}
 	return chunks.map((chunk, i) => {
 		const ticks = '`'.repeat(Math.max(2, longestRun(chunk)) + 1);
-		return `_✂️ This item is too long to fit in one part, so it’s shown as its source, in ${chunks.length} pieces: this is piece ${i + 1} of ${chunks.length}._\n\n${ticks}\n${chunk}\n${ticks}`;
+		return `${pieceLead}, so it’s shown as its source, in ${chunks.length} pieces: this is piece ${i + 1} of ${chunks.length}._\n\n${ticks}\n${chunk}\n${ticks}`;
 	});
 }
 

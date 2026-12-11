@@ -2,15 +2,23 @@ import { createHash } from 'crypto';
 
 import * as core from '@actions/core';
 
-import { failureDetails } from '../lib/app.mjs';
 import { legacyAuthor } from '../lib/issues.mjs';
 import { candidatePRs } from '../lib/merge.mjs';
 import { hideable, minimizeEach } from '../lib/said.mjs';
+import {
+	hideSwept,
+	pullStates,
+	settledOn,
+	warnFailed,
+} from './hiding.mjs';
+import { pullLinks, rowsOf } from './outcomes.mjs';
 import { isKindName, isVerb, parseCommand } from './syntax.mjs';
 
 /** @import { Octokit } from '../lib/app.mjs' */
 /** @import { Sweeping } from '../lib/report.mjs' */
 /** @import { Classifier } from '../lib/said.mjs' */
+/** @import { StateOf } from './hiding.mjs' */
+/** @import { PullLink } from './outcomes.mjs' */
 /** @import { Invocation, Verb } from './syntax.mjs' */
 /** @typedef {Invocation & { type: Verb }} Run */
 /**
@@ -19,7 +27,7 @@ import { isKindName, isVerb, parseCommand } from './syntax.mjs';
  */
 /** @typedef {{ id: number, node_id?: string, body?: string | null, user?: { login?: string } | null }} IssueComment */
 
-const markerPattern = /^<!-- fleet:reply:(?:(?<dryRun>dry-run):)?(?<verb>fix|merge):(?<digest>[0-9a-f]{64}) -->\n/;
+const markerPattern = /^<!-- fleet:reply:(?:(?<dryRun>dry-run):)?(?<verb>fix|merge):(?<digest>[0-9a-f]{64})(?::to:(?<to>\d+))? -->\n/;
 
 /**
  * Which command `command` is: its filters (each already lowercased) are sorted, so that the same filters, in any order or case, are the same command; and digested, so that a marker is short however many filters there are, and never names one.
@@ -44,16 +52,16 @@ export function identify({
 }
 
 /**
- * The marker hidden at the start of each part of a reply to `command`, so that a later reply to the same command can find every part of it.
- * @type {(command: Run) => string}
+ * The marker hidden at the start of each part of a reply to `command`, so that a later reply to the same command can find every part of it; with `to`, the ID of the command's own comment, so that it says which comment it answers (see `answeredCommands`).
+ * @type {(command: Run, to?: number) => string}
  */
-export function replyMarker(command) {
+export function replyMarker(command, to) {
 	const {
 		verb,
 		dryRun,
 		digest,
 	} = identify(command);
-	return `<!-- fleet:reply:${dryRun ? 'dry-run:' : ''}${verb}:${digest} -->`;
+	return `<!-- fleet:reply:${dryRun ? 'dry-run:' : ''}${verb}:${digest}${to ? `:to:${to}` : ''} -->`;
 }
 
 /**
@@ -67,7 +75,8 @@ export function unmarked(body) {
 /**
  * Which command a part of one of the App's replies is a reply to, if it's one: by its marker (see `replyMarker`), or, for a reply from before replies had one, by the command it quotes at the start of its first part.
  * An unmarked reply's later parts (`_continued (2/3)_`) quote nothing, so they're found in `earlierReplies`.
- * @type {(body: string) => Identity & { marked: boolean } | null}
+ * With `to`, when its marker says which comment it answers (see `replyMarker`).
+ * @type {(body: string) => Identity & { marked: boolean, to?: number } | null}
  */
 export function repliedTo(body) {
 	const marked = markerPattern.exec(body)?.groups;
@@ -78,6 +87,7 @@ export function repliedTo(body) {
 			dryRun: !!marked.dryRun,
 			digest: marked.digest,
 			marked: true,
+			...marked.to ? { to: Number(marked.to) } : {},
 		};
 	}
 	// a quoted command is never padded, and has no backticks or pipes to escape, since none is valid in one
@@ -87,13 +97,31 @@ export function repliedTo(body) {
 }
 
 /**
- * Whether a reply to `later` makes an earlier reply to `earlier` outdated: they're the same command (by verb and filters), and the earlier one was a dry run, or the later one wasn't (what a real run did stays shown until another real run).
+ * Whether a reply to `later` tries again what an earlier reply to `earlier` tried: they have the same verb, and the earlier one was a dry run, or the later one wasn't (what a real run did is only tried again by another real run).
+ * @type {(later: Identity, earlier: Identity) => boolean}
+ */
+export function retries(later, earlier) {
+	return later.verb === earlier.verb && (earlier.dryRun || !later.dryRun);
+}
+
+/**
+ * Whether a reply to `later` makes an earlier reply to `earlier` outdated: they're the same command (by verb and filters), and the earlier one was a dry run, or the later one wasn't (what a real run did stays shown until another real run; see `retries`).
  * @type {(later: Identity, earlier: Identity) => boolean}
  */
 export function supersedes(later, earlier) {
-	return later.verb === earlier.verb
-		&& later.digest === earlier.digest
-		&& (earlier.dryRun || !later.dryRun);
+	return later.digest === earlier.digest && retries(later, earlier);
+}
+
+/**
+ * The same command (see `identify`) as a key: its verb, whether it's a dry run, and its digest.
+ * @type {(identity: Identity) => string}
+ */
+function keyOf({
+	verb,
+	dryRun,
+	digest,
+}) {
+	return `${verb}:${dryRun}:${digest}`;
 }
 
 /**
@@ -205,15 +233,6 @@ export function aboutOnly(comments, author, repositories) {
 }
 
 /**
- * Warns that `what` failed, with only what of `error` is safe to say publicly (see `failureDetails`).
- * @type {(what: string, error: unknown) => void}
- */
-function warnFailed(what, error) {
-	const details = failureDetails(error);
-	core.warning(`${what}${details.length > 0 ? ` (${details.join(', ')})` : ''}`);
-}
-
-/**
  * Once the App's bot has posted the comments `ours` on issue `number` (as GitHub created them, which says who the bot is), hides those of the comments before them that `pick` picks (by node ID), as `classifier`.
  * Only comments posted before `ours` are looked at, so that a later one's (eg, a reply to a run that finished sooner) is never hidden; nor are those already hidden (or since deleted).
  * Returns how many it hid. Hiding is never worth failing anything over, so a failure only warns (`unread`, when they couldn't be read, and `unhidden`, with how many couldn't be hidden), without saying which comments; `hid` is what's logged, with how many were hidden, when any were.
@@ -279,9 +298,35 @@ async function hideBefore({
 }
 
 /**
- * Once the App's bot has replied to `command` on issue `number`, in the comments `ours`, hides its earlier replies to the same command that this reply makes outdated (see `supersedes`), as `OUTDATED`; every part of each (see `hideBefore`).
+ * Hides the command comment with node ID `id`, which the App has just answered, as `RESOLVED`, unless it's already hidden (or since deleted).
+ * A failure only warns, without saying which command.
+ * @type {(octokit: Octokit, id: string) => Promise<void>}
+ */
+async function hideAnswered(octokit, id) {
+	/** @type {Set<string>} */
+	let left;
+	try {
+		left = await hideable(octokit, [id]);
+	} catch (error) {
+		warnFailed('could not look up the command, to hide it as answered', error);
+		return;
+	}
+	if (!left.has(id)) {
+		return;
+	}
+	const failures = await minimizeEach(octokit, [{ id, classifier: 'RESOLVED' }]);
+	if (failures.length > 0) {
+		warnFailed('could not hide the command as answered', failures[0]);
+	} else {
+		core.info('hid the command, now that it’s answered, as resolved');
+	}
+}
+
+/**
+ * Once the App's bot has replied to `command` on issue `number`, in the comments `ours`, hides its earlier replies to the same command that this reply makes outdated (see `supersedes`), as `OUTDATED`; every part of each (see `hideBefore`). Then, with `answered` (the node ID of the command's own comment), hides that too, as `RESOLVED`, since the reply quotes it (see `hideAnswered`).
  * Nobody else's comments are touched; a failure only warns, without saying which command (that could name a private repository).
- * @type {(options: { octokit: Octokit, owner: string, repo: string, number: number, command: Run, ours: { id: number, author?: string }[] }) => Promise<number>}
+ * Returns how many of its earlier replies it hid.
+ * @type {(options: { octokit: Octokit, owner: string, repo: string, number: number, command: Run, ours: { id: number, author?: string }[], answered?: string }) => Promise<number>}
  */
 export async function hideEarlierReplies({
 	octokit,
@@ -290,8 +335,9 @@ export async function hideEarlierReplies({
 	number,
 	command,
 	ours,
+	answered,
 }) {
-	return hideBefore({
+	const hidden = await hideBefore({
 		octokit,
 		owner,
 		repo,
@@ -303,6 +349,10 @@ export async function hideEarlierReplies({
 		unhidden: (count) => `could not hide ${count} of the App’s earlier replies to this command as outdated`,
 		hid: (count) => `hid ${count} of the App’s earlier replies to this command as outdated`,
 	});
+	if (answered && ours[0]?.author) {
+		await hideAnswered(octokit, answered);
+	}
+	return hidden;
 }
 
 /**
@@ -370,6 +420,14 @@ function appReplies(comments, authors) {
 }
 
 /**
+ * Whether `first`, the first part of one of the App's replies as `appReplies` finds it, starts a reply, rather than being a later part of one, found on its own.
+ * @type {(first: IssueComment) => boolean}
+ */
+function isWhole(first) {
+	return !(/^_continued \(\d+\/\d+\)_\n/).test(unmarked(first.body ?? ''));
+}
+
+/**
  * The node IDs of every part of each of the replies of `authors`, among `comments` (in the order they were posted), that a later one of theirs makes outdated (see `supersedes`): so the latest reply to each command, and anything else, is never among them.
  * A later part of a reply found on its own (eg, between another reply's parts) can be outdated, but never makes another reply so, since it isn't a reply on its own.
  * @type {(comments: IssueComment[], authors: ReadonlySet<string>) => string[]}
@@ -378,7 +436,7 @@ export function outdatedReplies(comments, authors) {
 	const replies = appReplies(comments, authors).map((parts) => ({
 		parts,
 		replied: repliedTo(parts[0].body ?? ''),
-		whole: !(/^_continued \(\d+\/\d+\)_\n/).test(unmarked(parts[0].body ?? '')),
+		whole: isWhole(parts[0]),
 	}));
 	return replies.flatMap(({ parts, replied }, i) => (
 		replied && replies.slice(i + 1).some((later) => later.whole && later.replied && supersedes(later.replied, replied))
@@ -388,18 +446,104 @@ export function outdatedReplies(comments, authors) {
 }
 
 /**
- * The numbers of the PRs of `repository` (`owner/name`, lowercased) that `body` links to, on `server`.
- * @type {(body: string, server: string, repository: string) => number[]}
+ * Whether the comment with ID `id` is still waiting on the merge queue, by the replies `parts` of `authors` to it: one of them says it queued a PR in a repository (`queued …`) that no reply of the merge queue among `comments` (`(queued by [this comment](…#issuecomment-<id>))`) has since said what became of.
+ * @type {(id: number, parts: IssueComment[], others: { comments: IssueComment[], own: ReadonlySet<string> }) => boolean}
  */
-function linkedPRs(body, server, repository) {
-	return body.matchAll(/(?<origin>https?:\/\/[^\s/()<>[\]`|]+)\/(?<owner>[\w.-]+)\/(?<name>[\w.-]+)\/pull\/(?<number>\d+)/g)
-		.filter(({
-			1: origin,
-			2: owner,
-			3: name,
-		}) => origin.toLowerCase() === server.toLowerCase() && `${owner}/${name}`.toLowerCase() === repository)
-		.map(({ 4: number }) => Number(number))
-		.toArray();
+function stillQueued(id, parts, { comments, own }) {
+	/** @type {(bodies: IssueComment[], pattern: RegExp) => Set<string>} */
+	const repositories = (bodies, pattern) => new Set(bodies.flatMap((c) => Array.from(
+		(c.body ?? '').matchAll(pattern),
+		({ 1: repository }) => repository.toLowerCase(),
+	)));
+	const resolved = repositories(
+		comments.filter((c) => own.has(c.user?.login?.toLowerCase() ?? '')),
+		new RegExp(`^\\| \`(?<repository>[^\`|]+)\` \\| .* \\(queued by \\[this comment\\]\\([^()\\s]*#issuecomment-${id}\\)\\) \\|$`, 'gm'),
+	);
+	return repositories(parts, /^\| `(?<repository>[^`|]+)` \| (?:.*<br>)?queued /gm).values().some((r) => !resolved.has(r));
+}
+
+/**
+ * The node IDs of the commands among `comments` (in the order they were posted), by anyone but `authors`, that a reply of `authors` answers: one to the same command (by verb, whether it's a dry run, and filters: see `identify`), posted after it, and, when the command queued PRs, only once the merge queue has said what became of each (see `stillQueued`).
+ * A reply whose marker says which comment it answers (see `replyMarker`) answers only that one. One from before its marker said so answers a command only when it's the only one of the same command still waiting on a reply: commands run one at a time, in order, but one that's waiting (or was cancelled, or only got a reply saying it was invalid, or who may run commands, which says no command) can't be told apart from the one a reply answers, so none of those is hidden.
+ * A later part of a reply found on its own answers nothing, and nor does the merge queue's. A command already `hidden` (by node ID) is left out altogether, since it's waiting on nothing anyone can see.
+ * @type {(comments: IssueComment[], authors: ReadonlySet<string>, hidden?: ReadonlySet<string>) => string[]}
+ */
+export function answeredCommands(comments, authors, hidden = new Set()) {
+	const own = new Set(authors.values().map((a) => a.toLowerCase()));
+	const replies = new Map(appReplies(comments, authors).flatMap((parts) => {
+		const replied = isWhole(parts[0]) ? repliedTo(parts[0].body ?? '') : null;
+		return replied ? [[parts[0], { replied, parts }]] : [];
+	}));
+	const named = new Set(replies.values().flatMap(({ replied }) => (replied.to ? [replied.to] : [])));
+	/** @type {Map<number, string>} */
+	const commands = new Map();
+	/** @type {Map<string, IssueComment[]>} */
+	const waiting = new Map();
+	/** @type {Set<number>} */
+	const answered = new Set();
+	comments.forEach((c) => {
+		const reply = replies.get(c);
+		if (reply) {
+			const key = keyOf(reply.replied);
+			const unnamed = waiting.get(key) ?? [];
+			const id = reply.replied.to ?? (unnamed.length === 1 ? unnamed[0].id : null);
+			if (id !== null && commands.get(id) === key && !stillQueued(id, reply.parts, { comments, own })) {
+				answered.add(id);
+				waiting.set(key, unnamed.filter((w) => w.id !== id));
+			}
+		} else if (!own.has(c.user?.login?.toLowerCase() ?? '') && !hidden.has(c.node_id ?? '')) {
+			const command = parseCommand(c.body ?? '', 'any');
+			if (command.type === 'fix' || command.type === 'merge') {
+				const key = keyOf(identify(command));
+				commands.set(c.id, key);
+				if (!named.has(c.id)) {
+					waiting.set(key, (waiting.get(key) ?? []).concat(c));
+				}
+			}
+		}
+	});
+	return nodeIds(comments.filter((c) => answered.has(c.id)));
+}
+
+/**
+ * Each of the replies of `authors` (and the merge queue's), among `comments` (in the order they were posted), with nothing left in it to act on but what its PRs say: every row of every part of it (see `rowsOf`, with `server`) says there was nothing to do, links to a PR, or says its repository failed, and at least one of them does one of the latter; and every repository it says failed is listed again (whatever happened to it) in a later reply that tries it again (see `retries`).
+ * A reply with a row saying what a dry run would do, or that isn't known, is still left to act on; one whose rows only say there was nothing to do isn't one of these, since there's nothing in it to settle.
+ * Nor is a reply found without all its parts (eg, one with another of the App's comments between its parts), or a part found on its own, since what's in the rest of it isn't known.
+ * Each with the node IDs of its parts, and the PRs it links to, each once, whose being closed or merged settles it.
+ * @type {(comments: IssueComment[], authors: ReadonlySet<string>, server: string) => { ids: string[], prs: PullLink[] }[]}
+ */
+export function settleable(comments, authors, server) {
+	const replies = appReplies(comments, authors).map((parts) => {
+		const rows = parts.flatMap((c) => rowsOf(unmarked(c.body ?? ''), server));
+		return {
+			parts,
+			replied: repliedTo(parts[0].body ?? ''),
+			// every part of it, from its first to one that doesn't say it continues below
+			whole: isWhole(parts[0]) && !(/\n_continued below \(\d+\/\d+\)_$/).test(parts[parts.length - 1].body ?? ''),
+			rows,
+			listed: new Set(rows.map((r) => r.repository)),
+		};
+	});
+	return replies.flatMap(({
+		parts,
+		replied,
+		whole,
+		rows,
+	}, i) => {
+		const later = replies.slice(i + 1);
+		/** @type {(repository: string) => boolean} */
+		const retried = (repository) => !!replied && later.some((l) => !!l.replied && retries(l.replied, replied) && l.listed.has(repository));
+		if (
+			!whole
+			|| rows.some((r) => r.pending)
+			|| !rows.some((r) => r.failed || r.prs.length > 0)
+			|| rows.some((r) => r.failed && !retried(r.repository))
+		) {
+			return [];
+		}
+		const prs = new Map(rows.flatMap((r) => r.prs).map((pr) => [`${pr.repository}#${pr.number}`, pr]));
+		return [{ ids: nodeIds(parts), prs: Array.from(prs.values()) }];
+	});
 }
 
 /**
@@ -431,7 +575,9 @@ export function aboutEach(comments, authors, server) {
 		const about = comments.filter((c) => c.node_id && only.has(c.node_id));
 		const prs = new Set(about
 			.filter((c) => own.has(c.user?.login?.toLowerCase() ?? ''))
-			.flatMap((c) => linkedPRs(String(c.body), server, repository)));
+			.flatMap((c) => pullLinks(String(c.body), server))
+			.filter((pr) => pr.repository === repository)
+			.map((pr) => pr.number));
 		return [
 			repository,
 			{
@@ -443,20 +589,16 @@ export function aboutEach(comments, authors, server) {
 }
 
 /**
- * Whether every one of `prs`, in `repository` (`owner/name`), is closed (or merged), and the App's bot (`bot`) has no open PRs left there from `branches` (see `candidatePRs`).
- * @type {(octokit: Octokit, about: { repository: string, prs: number[] }, bot: string, branches?: readonly string[]) => Promise<boolean>}
+ * Whether every one of `prs`, in `repository` (`owner/name`), is closed (or merged), as `stateOf` reads it, and the App's bot (`bot`) has no open PRs left there from `branches` (see `candidatePRs`).
+ * @type {(octokit: Octokit, about: { repository: string, prs: number[] }, app: { bot: string, branches?: readonly string[], stateOf: StateOf }) => Promise<boolean>}
  */
-// eslint-disable-next-line max-params
-async function allClosed(octokit, { repository, prs }, bot, branches) {
+async function allClosed(octokit, { repository, prs }, {
+	bot,
+	branches,
+	stateOf,
+}) {
 	const [owner, name] = repository.split('/');
-	const states = await Promise.all(prs.map(async (number) => {
-		const { data } = await octokit.rest.pulls.get({
-			owner,
-			repo: name,
-			pull_number: number, // eslint-disable-line camelcase
-		});
-		return data.state;
-	}));
+	const states = await Promise.all(prs.map((number) => stateOf({ repository, number })));
 	if (states.some((state) => state !== 'closed')) {
 		return false;
 	}
@@ -476,24 +618,30 @@ async function allClosed(octokit, { repository, prs }, bot, branches) {
 /**
  * The node IDs of the comments, among `comments` (in the order they were posted), only about a repository (see `aboutEach`) whose PRs that the replies of `authors` link to are all closed or merged, when there's at least one, and where the App's bot (`bot`) has no open PRs left (see `allClosed`).
  * A repository that can't be checked is left as it is, and only warned about, never saying which.
- * @type {(octokit: Octokit, comments: IssueComment[], app: { authors: ReadonlySet<string>, bot: string, branches?: readonly string[] }) => Promise<Set<string>>}
+ * @type {(octokit: Octokit, comments: IssueComment[], app: { authors: ReadonlySet<string>, bot: string, branches?: readonly string[], server: string, stateOf: StateOf }) => Promise<Set<string>>}
  */
 async function resolvedOn(octokit, comments, {
 	authors,
 	bot,
 	branches,
+	server,
+	stateOf,
 }) {
 	/** @type {Set<string>} */
 	const resolved = new Set();
 	/** @type {unknown[]} */
 	const unchecked = [];
 	// one repository at a time, so as not to burst GitHub's API
-	await aboutEach(comments, authors, process.env.GITHUB_SERVER_URL || 'https://github.com').entries().reduce(
+	await aboutEach(comments, authors, server).entries().reduce(
 		async (previous, [repository, { ids, prs }]) => {
 			await previous;
 			if (prs.length > 0) {
 				try {
-					if (await allClosed(octokit, { repository, prs }, bot, branches)) {
+					if (await allClosed(octokit, { repository, prs }, {
+						bot,
+						branches,
+						stateOf,
+					})) {
 						ids.forEach((id) => resolved.add(id));
 					}
 				} catch (error) {
@@ -510,26 +658,15 @@ async function resolvedOn(octokit, comments, {
 }
 
 /**
- * Logs how many comments on the report were `hidden` as each (`done` saying what was done with them), when any were.
- * @type {(hidden: { outdated: number, resolved: number }, done: string) => void}
- */
-function logHidden({ outdated, resolved }, done) {
-	if (outdated > 0) {
-		core.info(`${done} ${outdated} of the App’s replies on the report that later replies make outdated, as outdated`);
-	}
-	if (resolved > 0) {
-		core.info(`${done} ${resolved} ${resolved === 1 ? 'comment' : 'comments'} on the report about a repository whose PRs the App has all closed or merged, as resolved`);
-	}
-}
-
-/**
  * Sweeps the report issue (`number`, in `owner/repo`), hiding what's stale on it, whatever posted it, and whenever:
  * - as `RESOLVED`, every comment only about a repository (see `aboutEach`) whose PRs the App's replies among those link to are all closed or merged, when there's at least one, and the App's bot (`bot`) has no open PRs left there (see `allClosed`)
  * - as `OUTDATED`, every part of each of the App's replies that a later one makes outdated (see `outdatedReplies`), but those hidden as resolved
+ * - as `RESOLVED`, every part of each of the App's replies with nothing left to act on (see `settleable`) whose every PR is closed or merged (see `settledOn`), but those hidden as resolved already; these aren't also hidden as outdated
+ * - as `RESOLVED`, every command the App has answered (see `answeredCommands`, which leaves out every command already hidden), but those hidden as resolved already
  * The App's replies are those of its bot, or of GitHub Actions' bot, which replied before the App did.
- * Those already hidden (or since deleted) are left alone; in a dry run, nothing is hidden, but how many would be is still logged.
+ * Those already hidden (or since deleted) are left alone, and no PR is read for a reply that already is; in a dry run, nothing is hidden, but how many would be is still logged. Each PR is read at most once (see `pullStates`).
  * With `branches`, only the App's PRs from those are its PRs (see `candidatePRs`): the report's own.
- * Returns how many it hid (or would have) as each. Hiding is never worth failing anything over, so a failure only warns, never saying which repository, or which comment; only how many are hidden is logged.
+ * Returns how many it hid (or would have) as outdated, and as resolved (for any reason). Hiding is never worth failing anything over, so a failure only warns, never saying which repository, or which comment; only how many are hidden is logged.
  * @type {(options: Sweeping & { branches?: readonly string[] }) => Promise<{ outdated: number, resolved: number }>}
  */
 export async function sweepReport({
@@ -558,41 +695,47 @@ export async function sweepReport({
 		return none;
 	}
 
+	const server = process.env.GITHUB_SERVER_URL || 'https://github.com';
+	const stateOf = pullStates(octokit);
 	const resolved = await resolvedOn(octokit, comments, {
 		authors,
 		bot,
 		branches,
+		server,
+		stateOf,
 	});
-	const outdated = outdatedReplies(comments, authors).filter((id) => !resolved.has(id));
+	const candidates = settleable(comments, authors, server)
+		.map((c) => ({ ...c, ids: c.ids.filter((id) => !resolved.has(id)) }))
+		.filter((c) => c.ids.length > 0);
+	const outdatedAll = outdatedReplies(comments, authors).filter((id) => !resolved.has(id));
+	// everyone else's comments, among which are the commands, so that those already hidden are known (see `answeredCommands`)
+	const others = nodeIds(comments.filter((c) => !authors.has(c.user?.login?.toLowerCase() ?? '')));
+	const ids = new Set(Array.from(resolved).concat(
+		outdatedAll,
+		candidates.flatMap((c) => c.ids),
+		others,
+	));
 
 	/** @type {Set<string>} */
 	let left;
 	try {
-		left = resolved.size + outdated.length > 0 ? await hideable(octokit, Array.from(resolved).concat(outdated)) : new Set();
+		left = ids.size > 0 ? await hideable(octokit, Array.from(ids)) : new Set();
 	} catch (error) {
 		warnFailed(unread, error);
 		return none;
 	}
+	const answered = answeredCommands(comments, authors, new Set(others.filter((id) => !left.has(id)))).filter((id) => !resolved.has(id));
+	// a reply already hidden is never read about again
+	const settled = await settledOn(stateOf, candidates.filter((c) => c.ids.some((id) => left.has(id))));
+	const outdated = outdatedAll.filter((id) => !settled.has(id));
 	/** @type {(ids: Iterable<string>, classifier: Classifier) => { id: string, classifier: Classifier }[]} */
-	function classified(ids, classifier) {
-		return Iterator.from(ids).filter((id) => left.has(id)).map((id) => ({ id, classifier })).toArray();
+	function classified(these, classifier) {
+		return Iterator.from(these).filter((id) => left.has(id)).map((id) => ({ id, classifier })).toArray();
 	}
-	const asResolved = classified(resolved, 'RESOLVED');
-	const asOutdated = classified(outdated, 'OUTDATED');
-	if (dryRun) {
-		logHidden({ outdated: asOutdated.length, resolved: asResolved.length }, 'dry run: would have hidden');
-		return { outdated: asOutdated.length, resolved: asResolved.length };
-	}
-	const unresolved = await minimizeEach(octokit, asResolved);
-	const unoutdated = await minimizeEach(octokit, asOutdated);
-	const failures = unresolved.concat(unoutdated);
-	if (failures.length > 0) {
-		warnFailed(`could not hide ${failures.length} of the comments on the report that are outdated or resolved`, failures[0]);
-	}
-	const hidden = {
-		outdated: asOutdated.length - unoutdated.length,
-		resolved: asResolved.length - unresolved.length,
-	};
-	logHidden(hidden, 'hid');
-	return hidden;
+	return hideSwept(octokit, {
+		resolved: classified(resolved, 'RESOLVED'),
+		outdated: classified(outdated, 'OUTDATED'),
+		settled: classified(settled, 'RESOLVED'),
+		answered: classified(answered, 'RESOLVED'),
+	}, dryRun);
 }

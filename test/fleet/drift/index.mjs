@@ -1173,11 +1173,13 @@ test('fleet/drift: sweeps the report issue, hiding what’s stale on it', (t) =>
 			['IC_3', 'RESOLVED'],
 			['IC_4', 'RESOLVED'],
 			['IC_6', 'OUTDATED'],
+			['IC_5', 'RESOLVED'],
 		],
-		'hiding what’s only about a repository whose PRs are all closed as resolved, including GitHub Actions’ bot’s replies, and a reply posted twice’s earlier copy as outdated',
+		'hiding what’s only about a repository whose PRs are all closed as resolved, including GitHub Actions’ bot’s replies, a reply posted twice’s earlier copy as outdated, and a command the App has answered as resolved',
 	);
 	t.ok(stdout.split('\n').includes('hid 1 of the App’s replies on the report that later replies make outdated, as outdated'), 'logging how many were outdated');
 	t.ok(stdout.split('\n').includes('hid 4 comments on the report about a repository whose PRs the App has all closed or merged, as resolved'), 'and resolved');
+	t.ok(stdout.split('\n').includes('hid 1 command on the report that the App has answered, as resolved'), 'and answered');
 	t.notOk((/::warning::/).test(stdout), 'without a warning');
 
 	const created = runSwept({ ...sweptScenario, issues: [] }, sweptReport);
@@ -1196,6 +1198,7 @@ test('fleet/drift: a dry run sweeps nothing from the report issue, but says how 
 	t.deepEqual(minimized(requests), [], 'nor hiding anything');
 	t.ok(stdout.split('\n').includes('dry run: would have hidden 1 of the App’s replies on the report that later replies make outdated, as outdated'), 'saying how many it would have hidden as outdated');
 	t.ok(stdout.split('\n').includes('dry run: would have hidden 4 comments on the report about a repository whose PRs the App has all closed or merged, as resolved'), 'and as resolved');
+	t.ok(stdout.split('\n').includes('dry run: would have hidden 1 command on the report that the App has answered, as resolved'), 'and as answered');
 
 	const none = runSwept({ ...sweptScenario, issues: [] }, sweptReport, { 'INPUT_DRY-RUN': 'true' });
 	t.equal(none.status, 0, 'exits successfully');

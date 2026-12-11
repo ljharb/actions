@@ -701,9 +701,9 @@ test('fleet/commands: `/merge` hides, as resolved, what’s only about a reposit
 			'secret-1': passing,
 		},
 	};
-	/** @type {(line: string, options?: { github?: GitHubScenario }) => ReturnType<typeof runScript>} */
+	/** @type {(line: string, options?: { github?: GitHubScenario, nodeId?: string }) => ReturnType<typeof runScript>} */
 	const merging = (line, options = {}) => runScript(t, script, {
-		event: { issue: report, comment: comment(line) },
+		event: { issue: report, comment: { ...comment(line), ...options.nodeId ? { node_id: options.nodeId } : {} } }, // eslint-disable-line camelcase
 		github: { ...github(['a', 'b'], ['secret']), ...options.github },
 		commands: {
 			permissions: { maintainer: 'write' },
@@ -764,6 +764,12 @@ test('fleet/commands: `/merge` hides, as resolved, what’s only about a reposit
 
 	const dry = merging('/dry-run merge ljharb/a');
 	t.deepEqual(hidden(dry.requests), [['IC_61', 'OUTDATED']], 'a dry run merges nothing, so hides nothing as resolved');
+
+	const queuing = merging('/merge ljharb/*', { nodeId: 'IC_77' });
+	t.deepEqual(reactions(queuing.requests), ['+eyes'], 'a command that queued a public PR keeps its 👀');
+	t.notOk(hidden(queuing.requests).some(([id]) => id === 'IC_77'), 'and isn’t hidden as answered, since it isn’t finished until the merge queue resolves that PR');
+	const finished = merging('/merge ljharb/a ljharb/secret', { nodeId: 'IC_77' });
+	t.deepEqual(hidden(finished.requests).filter(([id]) => id === 'IC_77'), [['IC_77', 'RESOLVED']], 'but one that queued nothing is, once it’s answered');
 
 	const refused = merging('/merge ljharb/a', { github: { minimized: ['IC_60'], minimizeFails: ['IC_1', 'IC_61'] } });
 	t.equal(refused.status, 0, 'failing to hide one fails nothing');

@@ -15,6 +15,7 @@ import {
 	queueReplyAbout,
 	repliedTo,
 	replyMarker,
+	retries,
 	supersedes,
 	sweepReport,
 	unmarked,
@@ -116,6 +117,8 @@ test('identify and replyMarker', (t) => {
 test('repliedTo', (t) => {
 	t.deepEqual(repliedTo(newReply('/dry-run merge tape-testing/tape')[0]), { ...identify(command('/dry-run merge tape-testing/tape')), marked: true }, 'a marked reply, by its marker');
 	t.deepEqual(repliedTo(newReply('/fix ljharb/*', 2)[1]), { ...identify(command('/fix ljharb/*')), marked: true }, 'every part of one');
+	t.deepEqual(repliedTo(`${replyMarker(command('/dry-run fix ljharb/*'), 77)}\nthe reply`), { ...identify(command('/dry-run fix ljharb/*')), marked: true, to: 77 }, 'with which comment it answers, when its marker says so');
+	t.equal(unmarked(`${replyMarker(command('/fix ljharb/*'), 77)}\nthe reply`), 'the reply', 'which is hidden too');
 
 	t.deepEqual(repliedTo(oldReply('/dry-run merge tape-testing/tape')[0]), { ...identify(command('/dry-run merge tape-testing/tape')), marked: false }, 'an unmarked dry run’s reply, by the command it quotes');
 	t.deepEqual(repliedTo(oldReply('/merge Tape-Testing/tape')[0]), { ...identify(command('/merge tape-testing/tape')), marked: false }, 'an unmarked `/merge`’s');
@@ -144,6 +147,23 @@ test('supersedes', (t) => {
 	t.notOk(supersedes(dry, real), 'a dry run never supersedes a real run, which says what was done');
 	t.notOk(supersedes(identify(command('/dry-run fix ljharb/*')), dry), 'nor does another verb');
 	t.notOk(supersedes(identify(command('/dry-run merge ljharb/* es-shims/*')), dry), 'nor do other filters');
+	t.end();
+});
+
+test('retries', (t) => {
+	const dry = identify(command('/dry-run fix ljharb/*'));
+	const real = identify(command('/fix ljharb/*'));
+	const otherDry = identify(command('/dry-run fix ljharb/qs'));
+	const otherReal = identify(command('/fix ljharb/qs'));
+	t.ok(retries(dry, dry), 'a dry run tries a dry run again');
+	t.ok(retries(real, dry), 'as does a real run');
+	t.ok(retries(real, real), 'a real run tries a real run again');
+	t.notOk(retries(dry, real), 'a dry run never tries a real run again, which says what was done');
+	t.ok(retries(otherDry, dry), 'whatever its filters');
+	t.ok(retries(otherReal, real), 'whatever its filters, for a real run too');
+	t.notOk(retries(otherDry, otherReal), 'but never a dry run a real run');
+	t.notOk(retries(identify(command('/fix ljharb/*')), identify(command('/dry-run merge ljharb/*'))), 'nor another verb');
+	t.notOk(retries(identify(command('/merge ljharb/*')), real), 'either way');
 	t.end();
 });
 
@@ -382,10 +402,10 @@ function hidden(requests) {
 }
 
 /**
- * Runs `hideEarlierReplies` on issue 9 of `o/r`, for a reply to `line` in comments `ours` (by the bot), returning how many it hid and what it logged.
- * @type {(line: string, ours: { id: number, author?: string }[]) => Promise<{ count: number, stdout: string }>}
+ * Runs `hideEarlierReplies` on issue 9 of `o/r`, for a reply to `line` in comments `ours` (by the bot), to the command with node ID `answered`, returning how many it hid and what it logged.
+ * @type {(line: string, ours: { id: number, author?: string }[], answered?: string) => Promise<{ count: number, stdout: string }>}
  */
-async function hide(line, ours) {
+async function hide(line, ours, answered) {
 	let stdout = '';
 	const { write } = process.stdout;
 	process.stdout.write = function (/** @type {string} */ chunk) {
@@ -400,6 +420,7 @@ async function hide(line, ours) {
 			number: 9,
 			command: command(line),
 			ours,
+			answered,
 		});
 		return { count, stdout };
 	} finally {
@@ -483,6 +504,58 @@ test('hideEarlierReplies', (t) => {
 		const { count, stdout } = await hide(line, [{ id: 6, author: bot }]);
 		st.equal(count, 0, 'hiding nothing');
 		st.equal(stdout, '::warning::could not hide 1 of the App’s earlier replies to this command as outdated\n', 'warning, without anything GitHub said');
+	});
+
+	t.test('with the command it answered, hides that too, as resolved', async (st) => {
+		const requests = mockAPI(st, {
+			comments: comments(1, [line], 'maintainer').concat(
+				comments(2, newReply(line)),
+				comments(3, newReply(line)),
+			),
+		});
+		const { count, stdout } = await hide(line, [{ id: 3, author: bot }], 'IC_1');
+		st.equal(count, 1, 'counting only the earlier replies');
+		st.deepEqual(hidden(requests), [['IC_2', 'OUTDATED'], ['IC_1', 'RESOLVED']], 'after the earlier replies');
+		st.equal(stdout, 'hid 1 of the App’s earlier replies to this command as outdated\nhid the command, now that it’s answered, as resolved\n', 'logging it, never naming it');
+	});
+
+	t.test('even with no earlier replies', async (st) => {
+		const requests = mockAPI(st, { comments: comments(1, [line], 'maintainer') });
+		const { count, stdout } = await hide(line, [{ id: 2, author: bot }], 'IC_1');
+		st.equal(count, 0, 'counting none');
+		st.deepEqual(hidden(requests), [['IC_1', 'RESOLVED']], 'hiding the command');
+		st.equal(stdout, 'hid the command, now that it’s answered, as resolved\n', 'logging it');
+	});
+
+	t.test('never one already hidden, nor without knowing who the bot is', async (st) => {
+		const requests = mockAPI(st, { comments: comments(1, [line], 'maintainer'), minimized: ['IC_1'] });
+		const { stdout } = await hide(line, [{ id: 2, author: bot }], 'IC_1');
+		st.deepEqual(hidden(requests), [], 'hiding nothing');
+		st.equal(stdout, '', 'logging nothing');
+
+		const before = requests.length;
+		await hide(line, [{ id: 2 }], 'IC_1');
+		await hide(line, [], 'IC_1');
+		st.equal(requests.length, before, 'reading nothing');
+	});
+
+	t.test('failing to look it up, or hide it, only warns, never naming it', async (st) => {
+		mockAPI(st, { comments: comments(1, [line], 'maintainer'), nodesStatus: 500 });
+		const unread = await hide(line, [{ id: 2, author: bot }], 'IC_1');
+		st.equal(unread.stdout, '::warning::could not look up the command, to hide it as answered (HTTP 500)\n', 'when it can’t be looked up');
+
+		nock.cleanAll();
+		mockAPI(st, {
+			comments: comments(1, [line], 'maintainer'),
+			fails: { IC_1: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration: o/secret IC_1' }] },
+		});
+		const unhidden = await hide(line, [{ id: 2, author: bot }], 'IC_1');
+		st.equal(unhidden.stdout, '::warning::could not hide the command as answered (FORBIDDEN)\n', 'when it can’t be hidden');
+
+		[unread, unhidden].forEach(({ count, stdout }) => {
+			st.equal(count, 0, 'hiding nothing');
+			st.notOk((/secret|IC_/).test(stdout), 'never naming the command, nor its filters');
+		});
 	});
 
 	t.end();
@@ -718,13 +791,13 @@ test('sweepReport: with branches', (t) => {
 
 	t.test('an open PR from the report’s own branch does', async (st) => {
 		const requests = mockSweep(st, { comments: readmeReport, open: { 'owner/name': [openPR(15, readmeBranch)] } });
-		st.deepEqual(await sweepWith([readmeBranch]), { outdated: 0, resolved: 0 }, 'hiding nothing as resolved');
-		st.deepEqual(hidden(requests), [], 'nothing at all');
+		st.deepEqual(await sweepWith([readmeBranch]), { outdated: 0, resolved: 1 }, 'hiding nothing as resolved but the command the App has answered');
+		st.deepEqual(hidden(requests), [['IC_1', 'RESOLVED']], 'never the App’s reply');
 	});
 
 	t.test('nor is one resolved on the workflow drift report while one of its own branches’ PRs is open, whatever the README’s', async (st) => {
 		const requests = mockSweep(st, { comments: readmeReport, open: { 'owner/name': [openPR(13, fixBranch)] } });
-		st.deepEqual(await sweepWith([fixBranch, relockBranch]), { outdated: 0, resolved: 0 }, 'hiding nothing as resolved');
+		st.deepEqual(await sweepWith([fixBranch, relockBranch]), { outdated: 0, resolved: 1 }, 'hiding nothing as resolved but the command the App has answered');
 		st.deepEqual(listed(requests), [`owner:${fixBranch}`, `owner:${relockBranch}`], 'listing only that report’s branches’ open PRs');
 
 		nock.cleanAll();
@@ -735,7 +808,7 @@ test('sweepReport: with branches', (t) => {
 
 	t.test('without branches, an open PR from any of the bot’s branches keeps it from being resolved', async (st) => {
 		const requests = mockSweep(st, { comments: readmeReport, open: { 'owner/name': [openPR(15, readmeBranch)] } });
-		st.deepEqual(await sweepWith(), { outdated: 0, resolved: 0 }, 'hiding nothing as resolved');
+		st.deepEqual(await sweepWith(), { outdated: 0, resolved: 1 }, 'hiding nothing as resolved but the command the App has answered');
 		st.deepEqual(listed(requests), [fixBranch, relockBranch, readmeBranch].map((branch) => `owner:${branch}`), 'listing every one of the bot’s branches’ open PRs');
 	});
 

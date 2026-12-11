@@ -1464,7 +1464,7 @@ test('fleet/commands: replying to a command hides the App’s earlier replies to
 	const dry = reply('/dry-run fix ljharb/nope');
 	t.equal(dry.status, 0, 'a dry run succeeds');
 	t.deepEqual(hidden(dry.requests), [['IC_101', 'OUTDATED'], ['IC_102', 'OUTDATED']], 'hiding, as outdated, every part of the App’s earlier reply to the same dry run, even one without a marker; but never a real run’s reply, a command, anyone else’s comment, a reply to other filters or another verb, or one already hidden');
-	t.equal(marked(dry.requests)[0], `${replyMarker(identifiable('/dry-run fix ljharb/nope'))}\n${replies(dry.requests)[0]}`, 'its own reply starts with a hidden marker, so a later reply can find it');
+	t.equal(marked(dry.requests)[0], `${replyMarker(identifiable('/dry-run fix ljharb/nope'), 77)}\n${replies(dry.requests)[0]}`, 'its own reply starts with a hidden marker, so a later reply can find it, saying which comment it answers');
 	t.match(dry.stdout, /^hid 2 of the App’s earlier replies to this command as outdated$/m, 'logging how many it hid');
 	t.notOk(dry.stdout.includes('nope'), 'never which command it was');
 	t.deepEqual(matching(dry.requests, 'POST', /^\/repos\/ljharb\/actions\/issues\/comments\/77\/reactions$/).map((r) => r.body.content), ['eyes', 'rocket'], 'reacting as it would anyway');
@@ -1508,6 +1508,74 @@ test('fleet/commands: replying to a command hides the App’s earlier replies to
 	});
 	t.equal(partial.status, 1, 'a reply that couldn’t be posted fails');
 	t.deepEqual(hidden(partial.requests), [], 'and hides nothing, since nothing replaces them');
+	t.end();
+});
+
+test('fleet/commands: replying to a command hides the command too, as resolved, since the App has answered it', (t) => {
+	/** @type {(body: string, login?: string) => Record<string, unknown>} */
+	const answerable = (body, login) => ({ ...comment(body, login), node_id: 'IC_77' }); // eslint-disable-line camelcase
+	const earlier = [
+		{
+			id: 100,
+			node_id: 'IC_100', // eslint-disable-line camelcase
+			body: '`/dry-run fix ljharb/nope` (a dry run, so nothing was changed; see [the run](https://github.com/ljharb/actions/actions/runs/1)):',
+			user: { login: 'fleet-bot[bot]' },
+		},
+	];
+	/** @type {(requests: Recorded[]) => [string, string][]} */
+	const hidden = (requests) => matching(requests, 'POST', /^\/graphql$/).filter((r) => r.body.variables.classifier).map((r) => [r.body.variables.id, r.body.variables.classifier]);
+
+	const answered = run(t, {
+		event: { issue: report, comment: answerable('/dry-run fix ljharb/nope') },
+		commands: {
+			permissions: { maintainer: 'write' },
+			comments: { 'ljharb/actions#9': earlier },
+		},
+	});
+	t.equal(answered.status, 0, 'succeeds');
+	t.deepEqual(hidden(answered.requests), [['IC_100', 'OUTDATED'], ['IC_77', 'RESOLVED']], 'hiding the command once its reply is posted, after the App’s earlier replies to it');
+	t.match(answered.stdout, /^hid the command, now that it’s answered, as resolved$/m, 'logging it');
+	t.notOk(answered.stdout.includes('nope'), 'never which command it was');
+	t.deepEqual(matching(answered.requests, 'POST', /^\/repos\/ljharb\/actions\/issues\/comments\/77\/reactions$/).map((r) => r.body.content), ['eyes', 'rocket'], 'reacting as it would anyway');
+
+	const already = run(t, {
+		event: { issue: report, comment: answerable('/dry-run fix ljharb/nope') },
+		github: { minimized: ['IC_77'] },
+		commands: { permissions: { maintainer: 'write' } },
+	});
+	t.equal(already.status, 0, 'succeeds');
+	t.deepEqual(hidden(already.requests), [], 'never hiding it once it’s hidden');
+
+	const failing = run(t, {
+		event: { issue: report, comment: answerable('/dry-run fix ljharb/nope') },
+		github: { minimizeFails: ['IC_77'] },
+		commands: { permissions: { maintainer: 'write' } },
+	});
+	t.equal(failing.status, 0, 'failing to hide it fails nothing');
+	t.match(failing.stdout, /^::warning::could not hide the command as answered \(FORBIDDEN\)$/m, 'only warning, without saying which command');
+
+	const invalid = run(t, {
+		event: { issue: report, comment: answerable('/frobnicate', 'admin-person') },
+		commands: { permissions: { 'admin-person': 'admin' } },
+	});
+	t.equal(invalid.status, 0, 'an invalid command is replied to');
+	t.deepEqual(matching(invalid.requests, 'POST', /^\/graphql$/), [], 'but never hidden, since nothing was done');
+
+	const unauthorized = run(t, {
+		event: { issue: report, comment: answerable('/fix ljharb/*') },
+		commands: { permissions: {} },
+	});
+	t.equal(unauthorized.status, 0, 'nor is one from someone who can’t run commands');
+	t.deepEqual(matching(unauthorized.requests, 'POST', /^\/graphql$/), [], 'which is never hidden');
+
+	const partial = run(t, {
+		event: { issue: report, comment: answerable('/dry-run fix ljharb/nope') },
+		github: { commentErrorAfter: 0 },
+		commands: { permissions: { maintainer: 'write' } },
+	});
+	t.equal(partial.status, 1, 'a reply that couldn’t be posted fails');
+	t.deepEqual(matching(partial.requests, 'POST', /^\/graphql$/), [], 'and its command is never hidden, since it isn’t answered');
+
 	t.end();
 });
 

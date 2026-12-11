@@ -151,9 +151,10 @@ function privateNote(dryRun) {
 /**
  * The reply, as the comments it takes: every row, and every collapsed section below the table (`details`), is in one of them, whole, unless it's too long for any comment on its own.
  * It starts by quoting the command, and saying `what` it did (eg, that it was a dry run).
- * Each starts with the command’s marker (see `replyMarker`), so that a later reply to the same command can hide it.
+ * Each starts with the command’s marker (see `replyMarker`), so that a later reply to the same command can hide it, and that says which comment (`answers`, its ID) it answers.
  * @type {(options: {
  *   command: Run,
+ *   answers: number,
  *   what: string,
  *   rows: string[],
  *   details?: string[],
@@ -163,6 +164,7 @@ function privateNote(dryRun) {
  */
 function replyBodies({
 	command,
+	answers,
 	what,
 	rows,
 	details = [],
@@ -170,7 +172,7 @@ function replyBodies({
 	waiting,
 }) {
 	const { line, dryRun } = command;
-	const prefix = `${replyMarker(command)}\n`;
+	const prefix = `${replyMarker(command, answers)}\n`;
 	const table = { open: '| Repository | Outcome |\n| --- | --- |', close: '' };
 	/** @type {(string | Unit)[]} */
 	const intro = [
@@ -254,8 +256,8 @@ function selectReadme(state, result, filters) {
 	return selectKinds(state, result ? result.drifted : null, filters, isReadmeCategory);
 }
 
-/** @type {(context: Context, command: Run) => Promise<{ bodies: string[], failed: number }>} */
-async function runReadme(context, command) {
+/** @type {(context: Context, command: Run, answers: number) => Promise<{ bodies: string[], failed: number }>} */
+async function runReadme(context, command, answers) {
 	const {
 		states,
 		unread,
@@ -279,6 +281,7 @@ async function runReadme(context, command) {
 	return {
 		bodies: replyBodies({
 			command,
+			answers,
 			what: context.dryRun
 				? 'a dry run, so nothing was changed'
 				: `from each repository’s \`${reports.readme.fixBranch}\` branch`,
@@ -313,8 +316,8 @@ async function approving(auth, states, wanted) {
 	};
 }
 
-/** @type {(context: Context, command: Run) => Promise<{ bodies: string[], failed: number }>} */
-async function runProtection(context, command) {
+/** @type {(context: Context, command: Run, answers: number) => Promise<{ bodies: string[], failed: number }>} */
+async function runProtection(context, command, answers) {
 	// the fleet's consensus is the report's, so it's read from the same repositories, with the same permissions, as the report reads them
 	const read = await installed(context.auth, protectionPermissions);
 	const all = await protectionCandidates(context.auth, read.states, command.filters);
@@ -327,6 +330,7 @@ async function runProtection(context, command) {
 	return {
 		bodies: replyBodies({
 			command,
+			answers,
 			what: context.dryRun
 				? 'a dry run, so nothing was changed'
 				: 'to each repository’s default branch’s protection, through GitHub’s API',
@@ -338,8 +342,8 @@ async function runProtection(context, command) {
 	};
 }
 
-/** @type {(context: Context, command: Run) => Promise<{ bodies: string[], failed: number }>} */
-async function run(context, command) {
+/** @type {(context: Context, command: Run, answers: number) => Promise<{ bodies: string[], failed: number }>} */
+async function run(context, command, answers) {
 	const {
 		states,
 		unread,
@@ -365,6 +369,7 @@ async function run(context, command) {
 	return {
 		bodies: replyBodies({
 			command,
+			answers,
 			what: context.dryRun
 				? 'a dry run, so nothing was changed'
 				: `from each repository’s \`${reports.workflows.fixBranch}\` branch`,
@@ -504,7 +509,7 @@ async function finish({
 	}
 }
 
-/** @typedef {{ auth: ReturnType<typeof appAuth>, comment: Record<string, any>, issueNumber: number, reply: (bodies: string[], posted?: string[]) => Promise<void>, hideEarlier: (command: Run) => Promise<void>, hideResolved: (repositories: string[]) => Promise<void>, finishOther: (commentId: number, ok: boolean) => Promise<void>, progress: { queued: boolean }, report: Report }} PerformOptions */
+/** @typedef {{ auth: ReturnType<typeof appAuth>, comment: Record<string, any>, issueNumber: number, reply: (bodies: string[], posted?: string[]) => Promise<void>, hideEarlier: (command: Run, answered: boolean) => Promise<void>, hideResolved: (repositories: string[]) => Promise<void>, finishOther: (commentId: number, ok: boolean) => Promise<void>, progress: { queued: boolean }, report: Report }} PerformOptions */
 
 /**
  * Runs `/merge` (or `/dry-run merge`): the parts of its reply, whether it went as asked, and the public repositories it merged the App's last open PR in (`resolved`).
@@ -552,6 +557,7 @@ async function merge(
 	return {
 		bodies: replyBodies({
 			command,
+			answers: comment.id,
 			what: dryRun
 				? 'a dry run, so nothing was changed or queued'
 				: `from each repository’s ${mergeBranches.map((b) => `\`${b}\``).join(' and ')} PRs by the App’s bot`,
@@ -610,6 +616,7 @@ async function perform(options) {
 				link: comment.html_url,
 			},
 			command,
+			comment.id,
 		);
 		if (failed > 0) {
 			core.setFailed(`${failed} ${plural(failed, 'repository', 'repositories')} could not be fixed`);
@@ -624,8 +631,8 @@ async function perform(options) {
 		// even when replying fails, so the outcome is still in the run
 		await core.summary.addRaw(summaryOf(result.bodies.map(unmarked), posted)).write();
 	}
-	// only once the whole reply is posted, so that what it replaces is never hidden while any of it is missing
-	await hideEarlier(command);
+	// only once the whole reply is posted, so that what it replaces is never hidden while any of it is missing; and the command too, unless it queued a PR, which leaves it unfinished until the merge queue resolves it
+	await hideEarlier(command, !options.progress.queued);
 	// what's only about a repository whose last open PR of the App's it merged is resolved, but its own reply, which says so
 	await hideResolved(result.resolved ?? []);
 	return result.ok;
@@ -674,8 +681,8 @@ async function main() {
 			Promise.resolve(),
 		);
 	}
-	/** @type {(command: Run) => Promise<void>} */
-	async function hideEarlier(replied) {
+	/** @type {(command: Run, answered: boolean) => Promise<void>} */
+	async function hideEarlier(replied, answered) {
 		await hideEarlierReplies({
 			octokit,
 			owner,
@@ -683,6 +690,7 @@ async function main() {
 			number: issue.number,
 			command: replied,
 			ours,
+			...answered ? { answered: comment.node_id } : {},
 		});
 	}
 	/** @type {(repositories: string[]) => Promise<void>} */
