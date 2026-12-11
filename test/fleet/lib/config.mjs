@@ -444,10 +444,21 @@ test('parseConfig: `protection`', (t) => {
 		t.deepEqual(parseConfig(`{ "protection": ${value} }`, file, { account: true }), { config: {}, error: `${file}: ${message}` }, `\`${value}\`: is an error, and pins nothing`);
 	});
 
-	const unknown = parseConfig('{ "protection": { "frob": true, "lock_branch": true } }', file, { account: true });
-	t.deepEqual(unknown.config, {}, 'an unknown setting pins nothing, not even the valid ones');
-	t.ok(unknown.error?.includes('`protection` has no setting `frob`; it can pin `protected`, `enforce_admins`,'), 'saying what can be pinned');
-	t.ok(unknown.error?.includes('`required_approving_review_count`, `require_last_push_approval`'), 'every setting');
+	t.deepEqual(
+		parseConfig('{ "protection": { "frob": true, "lock_branch": true } }', file, { account: true }),
+		{ config: { protection: { lock_branch: true } }, error: null }, // eslint-disable-line camelcase
+		'an unknown key is ignored, so a newer one isn’t an error, and the settings it does know are still pinned',
+	);
+	t.deepEqual(
+		parseConfig('{ "protection": { "frob": "anything" } }', file, { account: true }),
+		{ config: { protection: {} }, error: null },
+		'whatever its value',
+	);
+	t.deepEqual(
+		parseConfig('{ "protection": { "frob": true } }', file),
+		{ config: {}, error: `${file}: \`protection\` can only pin settings in the account’s defaults (\`ljharb-actions.json\` in its \`.github\` repository), so that all of its repositories are checked against the same ones; a repository’s own file can only set it to \`true\` or \`false\`` },
+		'but an object in a repository’s own file is still an error',
+	);
 
 	t.end();
 });
@@ -498,9 +509,9 @@ test('parseConfig: `protection.notMaintainers`', (t) => {
 		);
 	});
 	t.deepEqual(
-		parseConfig('{ "protection": { "notMaintainers": "x", "frob": true } }', file, { account: true }).error,
-		`${file}: \`protection\` has no setting \`frob\`; it can pin \`protected\`, \`enforce_admins\`, \`required_linear_history\`, \`allow_force_pushes\`, \`allow_deletions\`, \`block_creations\`, \`required_conversation_resolution\`, \`lock_branch\`, \`allow_fork_syncing\`, \`reviews\`, \`strict\`, \`dismiss_stale_reviews\`, \`require_code_owner_reviews\`, \`required_approving_review_count\`, \`require_last_push_approval\`; \`protection.notMaintainers\` must be an array of GitHub logins`,
-		'with every other error too',
+		parseConfig('{ "protection": { "notMaintainers": "x", "lock_branch": 1, "frob": true } }', file, { account: true }).error,
+		`${file}: \`protection.lock_branch\` must be a boolean; \`protection.notMaintainers\` must be an array of GitHub logins`,
+		'with every other error too, but none for an unknown key',
 	);
 
 	t.deepEqual(

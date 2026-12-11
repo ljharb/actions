@@ -3,7 +3,6 @@ import { loadTemplate, templateFor } from '../drift/template.mjs';
 import { calledWorkflows, declaredInputs } from '../drift/inputs.mjs';
 import {
 	countField,
-	fields as protectionFields,
 	isField,
 	maxReviewCount,
 } from '../protection/settings.mjs';
@@ -85,9 +84,6 @@ function pinError(key, value) {
 	if (key === 'protected') {
 		return value === true ? null : '`protection.protected` can only be `true`: the branch protection drift report never removes protection';
 	}
-	if (!isField(key)) {
-		return `\`protection\` has no setting ${code(key)}; it can pin ${['protected'].concat(protectionFields).map(code).join(', ')}`;
-	}
 	if (key === countField) {
 		return Number.isInteger(value) && Number(value) >= 0 && Number(value) <= maxReviewCount ? null : `\`protection.${countField}\` must be a whole number from 0 to ${maxReviewCount}`;
 	}
@@ -119,7 +115,8 @@ function parseProtection(protection, account) {
 	}
 	// who isn't a maintainer of their own isn't a setting, so it's kept apart from the pins
 	const notMaintainers = 'notMaintainers' in protection ? protection.notMaintainers : void undefined;
-	const pins = Object.fromEntries(Object.entries(protection).filter(([key]) => key !== 'notMaintainers'));
+	// a key it doesn't know is ignored, as one at the top level is, so that an account's defaults can use a newer key before every reader of them knows it
+	const pins = Object.fromEntries(Object.entries(protection).filter(([key]) => key === 'protected' || isField(key)));
 	const errors = Object.entries(pins).flatMap(([key, value]) => {
 		const error = pinError(key, value);
 		return error ? [error] : [];
