@@ -76,10 +76,15 @@ const scenario = {
 
 test('discoverForks: only forks are read, each with its immediate parent, as `discover` reads a repository', async (t) => {
 	const requests = setup(t, scenario);
-	const { forks, failures, waiting } = await discoverForks(appAuth('1', privateKey()), new Set(['ljharb']));
+	const { forks, failures, waiting } = await discoverForks(appAuth('1', privateKey()), new Set(['ljharb']), { committer: 'ljharb' });
 	t.deepEqual(failures, [], 'no failures');
 	t.deepEqual(waiting, [], 'none waiting');
-	t.deepEqual(forks.map((f) => f.repository), ['ljharb/fork', 'ljharb/gone', 'ljharb/orphan', 'ljharb/secret', 'ljharb/veiled'], 'every fork, sorted, but an ignored one; never a repository that isn’t one');
+	t.deepEqual(forks.map((f) => f.repository), ['ljharb/fork', 'ljharb/gone', 'ljharb/orphan', 'ljharb/secret', 'ljharb/veiled'], 'every fork, sorted, but one that isn’t maintained; never a repository that isn’t one');
+	t.deepEqual(
+		requests.filter((r) => r.path.includes('/commits?')).map((r) => r.path),
+		['/repos/browserify/events/commits?committer=ljharb&per_page=1'],
+		'a fork is checked for being maintained as any other repository is, but one in the committer’s own account never needs to be',
+	);
 
 	const [fork, gone, orphan, secret, veiled] = forks;
 	t.deepEqual(forks.map((f) => f.private), [false, false, false, true, true], 'a private fork is private, and so is a public one whose upstream is private, since its output would name that upstream');

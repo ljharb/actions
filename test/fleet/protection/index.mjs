@@ -146,6 +146,28 @@ test('fleet/protection: reports each public repository whose protection differs 
 	t.end();
 });
 
+test('fleet/protection: checks only the repositories the `committer` input maintains', (t) => {
+	const { status, requests } = run({
+		installations: [{ id: 1, account: { login: 'ljharb' } }],
+		installationRepos: { 1: [installedRepo('ljharb', 'own'), installedRepo('other', 'theirs'), installedRepo('other', 'unmaintained')] },
+		repos: { 'ljharb/own': repo(), 'other/theirs': repo(), 'other/unmaintained': repo() },
+		protection: { 'ljharb/own': protection(), 'other/theirs': protection(), 'other/unmaintained': protection() },
+		commits: { 'other/theirs': 1 },
+	}, { env: { INPUT_COMMITTER: 'ljharb', 'INPUT_DRY-RUN': 'true' } });
+	t.equal(status, 0, 'exits successfully');
+	t.deepEqual(
+		requests.filter((r) => (/\/commits\?/).test(r.path)).map((r) => r.path),
+		['/repos/other/theirs/commits?committer=ljharb&per_page=1', '/repos/other/unmaintained/commits?committer=ljharb&per_page=1'],
+		'each one in another account is checked for the `committer` input’s commits',
+	);
+	t.deepEqual(
+		requests.filter((r) => r.path.endsWith('/protection')).map((r) => r.path.split('/').slice(2, 4).join('/')),
+		['ljharb/own', 'other/theirs'],
+		'and only the maintained ones’ protection is read',
+	);
+	t.end();
+});
+
 test('fleet/protection: an existing report is updated; with no discrepancies, it’s closed', (t) => {
 	const issue = {
 		number: 10,

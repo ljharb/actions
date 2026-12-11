@@ -12,6 +12,10 @@ inputs:
     description: 'space- or comma-separated accounts (users or orgs) whose App installations may be processed; any other installation is ignored (default: the owner of the repository running this)'
     required: false
     default: ''
+  committer:
+    description: 'the login that decides which repositories are maintained here, and so checked: an installed repository is when it’s in this login’s own account, or this login has committed (as committer, not only as author) to its default branch; with none, every installed repository is'
+    required: false
+    default: ${{ github.repository_owner }}
   gist-token:
     description: 'token that can read and write the gists of the user it belongs to (a fine-grained token with the “Gists” account permission set to “Read and write”, or a classic token with the `gist` scope); the full report is kept in one secret gist of theirs (in as many files, each under 1 MB, as it takes), found by its description and updated in place on every run; dry runs keep theirs in another. Required: the run fails without it.'
     required: false

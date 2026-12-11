@@ -248,6 +248,32 @@ const clean = {
 	compare: { 'ljharb/behind': { ahead_by: 0, behind_by: 3 } }, // eslint-disable-line camelcase
 };
 
+test('fleet/sync: syncs only the forks the `committer` input maintains', (t) => {
+	const behind = { ahead_by: 0, behind_by: 1 }; // eslint-disable-line camelcase
+	const { status, requests } = run({
+		installations: [{ id: 1, account: { login: 'ljharb' } }],
+		appPermissions: { contents: 'write', metadata: 'read', workflows: 'write' },
+		installationRepos: {
+			1: [
+				installedRepo('ljharb', 'own', { fork: true }),
+				installedRepo('other', 'theirs', { fork: true }),
+				installedRepo('other', 'unmaintained', { fork: true }),
+			],
+		},
+		repos: { 'ljharb/own': fork({ upstream: 'up/own' }), 'other/theirs': fork({ upstream: 'up/theirs' }), 'other/unmaintained': fork({ upstream: 'up/unmaintained' }) },
+		compare: { 'ljharb/own': behind, 'other/theirs': behind, 'other/unmaintained': behind },
+		commits: { 'other/theirs': 1 },
+	}, { env: { INPUT_COMMITTER: 'ljharb' } });
+	t.equal(status, 0, 'exits successfully');
+	t.deepEqual(
+		requests.filter((r) => (/\/commits\?/).test(r.path)).map((r) => r.path),
+		['/repos/other/theirs/commits?committer=ljharb&per_page=1', '/repos/other/unmaintained/commits?committer=ljharb&per_page=1'],
+		'each fork in another account is checked for the `committer` input’s commits',
+	);
+	t.deepEqual(syncs(requests), ['ljharb/own:main', 'other/theirs:main'], 'and only the maintained ones are synced');
+	t.end();
+});
+
 test('fleet/sync: a run where nothing merged succeeds', (t) => {
 	const {
 		status,

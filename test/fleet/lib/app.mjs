@@ -8,6 +8,8 @@ import {
 	installationToken,
 	isRateLimited,
 	isTransient,
+	maintainedBy,
+	octokitFor,
 	parseAccounts,
 	tokenHelp,
 } from '../../../fleet/lib/app.mjs';
@@ -823,27 +825,83 @@ test('discover: an account’s `.github` repository is skipped unless its own fi
 	t.deepEqual(plain(find(states, 'others/x.github').config.workflows), { 'rebase.yml': false }, 'nor is one merely ending in `.github`');
 });
 
-test('discover: browserify repositories on the ignore list are never queried', async (t) => {
+/** @type {(requests: Recorded[]) => Recorded[]} */
+function commitRequests(requests) {
+	return requests.filter((r) => (/^\/repos\/[^/]+\/[^/]+\/commits\?/).test(r.path));
+}
+
+test('discover: only a repository the committer maintains is processed', async (t) => {
 	const requests = setup(t, {
-		installations: [{ id: 100, account: { login: 'browserify' } }],
+		installations: [
+			{ id: 100, account: { login: 'browserify' } },
+			{ id: 101, account: { login: 'LJHarb' } },
+		],
 		installationRepos: {
 			100: [
 				installedRepo('browserify', 'resolve'),
 				installedRepo('browserify', 'Module-Deps'),
-				installedRepo('browserify', 'watchify'),
+				installedRepo('browserify', 'empty'),
+				installedRepo('browserify', 'broken'),
+				installedRepo('browserify', 'secret', { private: true }),
+				installedRepo('browserify', 'refused'),
+				installedRepo('browserify', 'fork', { fork: true }),
 			],
+			101: [installedRepo('LJHarb', 'CLE')],
 		},
 		accounts: { browserify: { text: '{}' } },
-		repos: { 'browserify/resolve': { data: {} } },
+		repos: {
+			'browserify/resolve': { data: {} },
+			'browserify/Module-Deps': { data: {} },
+			'browserify/broken': { data: {} },
+			'browserify/secret': { data: { isPrivate: true } },
+			'browserify/refused': { data: {} },
+			'browserify/fork': { data: { isFork: true } },
+			'LJHarb/CLE': { data: {} },
+		},
+		commits: {
+			'browserify/resolve': 1,
+			'browserify/Module-Deps': 0,
+			'browserify/empty': { status: 409, body: { message: 'Git Repository is empty.' } },
+			'browserify/broken': { status: 502, body: { message: 'browserify/broken kaboom' } },
+			'browserify/secret': { status: 500, body: { message: 'browserify/secret kaboom' } },
+			'browserify/refused': { status: 403, body: { message: 'browserify/refused forbidden' } },
+		},
 	});
 
-	const { states, failures } = await discover(appAuth('1', privateKey()), new Set(['browserify']));
-	t.deepEqual(failures, [], 'no failures');
-	t.deepEqual(states.map((s) => s.repository), ['browserify/resolve'], 'only the repository not on the list is found');
-	t.deepEqual(repoQueries(requests).flatMap(queriedRepos), ['browserify/resolve'], 'ignored repositories are matched case-insensitively, and never queried');
+	const { states, failures } = await discover(appAuth('1', privateKey()), new Set(['browserify', 'ljharb']), { committer: 'ljharb' });
+	t.deepEqual(failures, [], 'no failures: a repository whose check failed is its own error');
+	t.deepEqual(
+		states.map((s) => s.repository),
+		['browserify/broken', 'browserify/refused', 'browserify/resolve', 'browserify/secret', 'LJHarb/CLE'],
+		'one the committer committed to, one in the committer’s own account (in any case) with none of their commits, and each whose check failed',
+	);
+	t.equal(find(states, 'browserify/resolve').stateError, null, 'one the committer committed to is read as it is');
+	t.equal(find(states, 'LJHarb/CLE').stateError, null, 'as is one in the committer’s own account');
+	t.equal(find(states, 'browserify/broken').stateError, 'whether it’s maintained here could not be told (HTTP 502)', 'one whose check GitHub failed has that as its error, with only its status');
+	t.equal(find(states, 'browserify/refused').stateError, 'whether it’s maintained here could not be told (HTTP 403)', 'as does one whose check GitHub refused');
+	t.equal(find(states, 'browserify/secret').stateError, 'whether it’s maintained here could not be told (HTTP 500)', 'and a private one');
+	t.ok(states.every((s) => !String(s.stateError).includes('kaboom') && !String(s.stateError).includes('forbidden')), 'never with what GitHub said, which can name a private repository');
+	t.deepEqual(
+		commitRequests(requests).map((r) => r.path.split('?')[0]),
+		[
+			'/repos/browserify/resolve/commits',
+			'/repos/browserify/Module-Deps/commits',
+			'/repos/browserify/empty/commits',
+			'/repos/browserify/broken/commits',
+			'/repos/browserify/secret/commits',
+			'/repos/browserify/refused/commits',
+		],
+		'each repository in another account is checked once, in order, but a fork, which is dropped anyway; never one in the committer’s own account',
+	);
+	t.ok(commitRequests(requests).every((r) => new URLSearchParams(r.path.split('?')[1]).get('committer') === 'ljharb' && r.authorization === 'token ghs_installation_100'), 'for the committer’s commits, with the repository’s installation’s token');
+	t.deepEqual(
+		repoQueries(requests).flatMap(queriedRepos).sort(),
+		['LJHarb/CLE', 'browserify/broken', 'browserify/refused', 'browserify/resolve', 'browserify/secret', 'browserify/fork'].sort(),
+		'one that isn’t maintained (with no commits by the committer, or empty) is never queried',
+	);
 });
 
-test('discover: an installation whose repositories are all ignored makes no GraphQL queries', async (t) => {
+test('discover: an installation none of whose repositories are maintained makes no GraphQL queries', async (t) => {
 	const requests = setup(t, {
 		installations: [{ id: 100, account: { login: 'browserify' } }],
 		installationRepos: { 100: [installedRepo('browserify', 'module-deps')] },
@@ -851,10 +909,63 @@ test('discover: an installation whose repositories are all ignored makes no Grap
 		repos: {},
 	});
 
-	const { states, failures } = await discover(appAuth('1', privateKey()), new Set(['browserify']));
+	const { states, failures } = await discover(appAuth('1', privateKey()), new Set(['browserify']), { committer: 'ljharb' });
 	t.deepEqual(failures, [], 'no failures');
 	t.deepEqual(states, [], 'no states');
 	t.deepEqual(graphqlRequests(requests), [], 'no GraphQL queries');
+	t.equal(commitRequests(requests).length, 1, 'only the check');
+});
+
+test('discover: with no committer, every installed repository is maintained, and none is checked', async (t) => {
+	const requests = setup(t, {
+		installations: [{ id: 100, account: { login: 'browserify' } }],
+		installationRepos: { 100: [installedRepo('browserify', 'module-deps')] },
+		repos: { 'browserify/module-deps': { data: {} } },
+	});
+
+	const { states, failures } = await discover(appAuth('1', privateKey()), new Set(['browserify']), { committer: '' });
+	t.deepEqual(failures, [], 'no failures');
+	t.deepEqual(states.map((s) => s.repository), ['browserify/module-deps'], 'a repository with no commits by anyone in particular is still processed');
+	t.deepEqual(commitRequests(requests), [], 'with no check');
+});
+
+test('maintainedBy: each repository is checked once, however often, and in whatever case, it’s asked about', async (t) => {
+	const requests = setup(t, {
+		commits: {
+			'other/yes': 1,
+			'other/broken': { status: 500 },
+		},
+	});
+	const octokit = octokitFor('ghs_installation_1', false);
+	let reads = 0;
+	/** @type {() => Promise<typeof octokit>} */
+	async function reader() {
+		reads += 1;
+		return octokit;
+	}
+	const isMaintained = maintainedBy('LJHarb');
+
+	t.equal(await isMaintained('other/yes', reader), true, 'a repository the committer committed to');
+	t.equal(await isMaintained('Other/YES', reader), true, 'asked about again, in another case');
+	t.equal(await isMaintained('other/no', reader), false, 'one they didn’t');
+	t.equal(await isMaintained('other/no', reader), false, 'asked about again');
+	t.equal(await isMaintained('ljharb/anything', reader), true, 'one in their own account, in any case');
+	/** @type {unknown[]} */
+	const errors = [];
+	await isMaintained('other/broken', reader).catch((error) => errors.push(error));
+	await isMaintained('other/broken', reader).catch((error) => errors.push(error));
+	t.deepEqual(errors.map((e) => Object(e).status), [500, 500], 'a failure is each ask’s');
+	t.equal(errors[0], errors[1], 'and the same one');
+	t.deepEqual(
+		commitRequests(requests).map((r) => r.path),
+		[
+			'/repos/other/yes/commits?committer=LJHarb&per_page=1',
+			'/repos/other/no/commits?committer=LJHarb&per_page=1',
+			'/repos/other/broken/commits?committer=LJHarb&per_page=1',
+		],
+		'one request for each repository in another account, and none for one in the committer’s own',
+	);
+	t.equal(reads, 3, 'whose reader is only asked for when it’s needed');
 });
 
 // a fork's data, with each parent in turn the parent of the one before it
@@ -866,11 +977,6 @@ function forkOf(...parents) {
 			parent: parents.reduceRight((/** @type {ParentData | null} */ parent, p) => ({ ...p, parent }), null),
 		},
 	};
-}
-
-/** @type {(requests: Recorded[]) => Recorded[]} */
-function commitRequests(requests) {
-	return requests.filter((r) => (/^\/repos\/[^/]+\/[^/]+\/commits\?/).test(r.path));
 }
 
 test('discover: forks are dropped, and a fork’s source is the deepest parent read', async (t) => {
@@ -962,7 +1068,7 @@ test('discover: which fork sources are checked', async (t) => {
 				installedRepo('ljharb', 'installed'),
 				installedRepo('ljharb', 'fh'),
 			],
-			211: [installedRepo('es-shims', 'fg'), installedRepo('es-shims', 'fi')],
+			211: [installedRepo('es-shims', 'fg', { fork: true }), installedRepo('es-shims', 'fi', { fork: true })],
 		},
 		accounts: { ljharb: { text: '{ "workflows": false }' } },
 		repos: {
@@ -1045,12 +1151,12 @@ test('discover: a fork’s source is only checked when the committer has committ
 		installationRepos: {
 			220: [
 				installedRepo('ljharb', 'own'),
-				installedRepo('ljharb', 'f-yes'),
-				installedRepo('ljharb', 'f-none'),
-				installedRepo('ljharb', 'f-empty'),
-				installedRepo('ljharb', 'f-broken'),
+				installedRepo('ljharb', 'f-yes', { fork: true }),
+				installedRepo('ljharb', 'f-none', { fork: true }),
+				installedRepo('ljharb', 'f-empty', { fork: true }),
+				installedRepo('ljharb', 'f-broken', { fork: true }),
 			],
-			221: [installedRepo('es-shims', 'f-also')],
+			221: [installedRepo('es-shims', 'f-also', { fork: true })],
 		},
 		repos: {
 			'ljharb/own': { data: {} },
@@ -1066,6 +1172,8 @@ test('discover: a fork’s source is only checked when the committer has committ
 			'allowed/broken': { data: {} },
 		},
 		commits: {
+			// an installed repository in another account than the committer's is maintained by their commits too
+			'ljharb/own': 1,
 			'allowed/yes': 3,
 			'allowed/also': 1,
 			'allowed/none': 0,
@@ -1084,8 +1192,8 @@ test('discover: a fork’s source is only checked when the committer has committ
 	t.match(failures[0].message, /kaboom/, 'with the API’s message');
 	t.deepEqual(
 		commitRequests(requests).map((r) => new URLSearchParams(r.path.split('?')[1]).get('committer')),
-		Array(5).fill('some-committer'),
-		'every candidate is checked for the committer’s commits',
+		Array(6).fill('some-committer'),
+		'every candidate, and the installed repository, is checked for the committer’s commits',
 	);
 	t.ok(commitRequests(requests).every((r) => new URLSearchParams(r.path.split('?')[1]).get('per_page') === '1'), 'one commit is enough');
 	t.deepEqual(
@@ -1203,7 +1311,7 @@ test('discover: sources are queried in batches of 20, one batch at a time, retry
 	t.equal(find(states, 'allowed/s00').defaultBranch, 'main', 'with each source’s own state');
 });
 
-test('discover: a fork’s source is never checked when it’s ignored, or its owner has any installation at all', async (t) => {
+test('discover: a fork’s source is never checked when its owner has any installation at all', async (t) => {
 	const requests = setup(t, {
 		installations: [
 			{ id: 300, account: { login: 'ljharb' } },
@@ -1216,7 +1324,6 @@ test('discover: a fork’s source is never checked when it’s ignored, or its o
 				installedRepo('ljharb', 'f-stranger'),
 				installedRepo('ljharb', 'f-sleepy'),
 				installedRepo('ljharb', 'f-broken'),
-				installedRepo('ljharb', 'f-ignored'),
 				installedRepo('ljharb', 'f-kept'),
 			],
 			303: { status: 500, body: { message: 'installation kaboom' } },
@@ -1225,25 +1332,22 @@ test('discover: a fork’s source is never checked when it’s ignored, or its o
 			'ljharb/f-stranger': forkOf({ nameWithOwner: 'stranger/source' }),
 			'ljharb/f-sleepy': forkOf({ nameWithOwner: 'Sleepy/source' }),
 			'ljharb/f-broken': forkOf({ nameWithOwner: 'broken/source' }),
-			'ljharb/f-ignored': forkOf({ nameWithOwner: 'Browserify/BRFS' }),
 			'ljharb/f-kept': forkOf({ nameWithOwner: 'allowed/kept' }),
 			'stranger/source': { data: {} },
 			'Sleepy/source': { data: {} },
 			'broken/source': { data: {} },
-			'Browserify/BRFS': { data: {} },
 			'allowed/kept': { data: {} },
 		},
 		commits: {
 			'stranger/source': 1,
 			'Sleepy/source': 1,
 			'broken/source': 1,
-			'Browserify/BRFS': 1,
 			'allowed/kept': 1,
 		},
 	});
 
 	const { states, failures } = await discover(appAuth('1', privateKey()), new Set(['ljharb', 'sleepy', 'broken']), {
-		sourceAccounts: new Set(['stranger', 'sleepy', 'broken', 'browserify', 'allowed']),
+		sourceAccounts: new Set(['stranger', 'sleepy', 'broken', 'allowed']),
 		committer: 'ljharb',
 	});
 	t.deepEqual(
@@ -1254,7 +1358,7 @@ test('discover: a fork’s source is never checked when it’s ignored, or its o
 	t.deepEqual(
 		commitRequests(requests).map((r) => r.path.split('?')[0]),
 		['/repos/allowed/kept/commits'],
-		'a source whose owner’s installation is disallowed, suspended, or failed, or that is ignored, is never checked; only an uninstalled account’s is',
+		'a source whose owner’s installation is disallowed, suspended, or failed, is never checked; only an uninstalled account’s is',
 	);
 	t.deepEqual(states.map((s) => s.repository), ['allowed/kept'], 'so only that source is found');
 });
@@ -1327,7 +1431,7 @@ test('discover: each source in a batch keeps its own fork’s installation', asy
 		],
 		installationRepos: {
 			320: [installedRepo('ljharb', 'fa')],
-			321: [installedRepo('es-shims', 'fb')],
+			321: [installedRepo('es-shims', 'fb', { fork: true })],
 		},
 		repos: {
 			'ljharb/fa': forkOf({ nameWithOwner: 'allowed/a' }),

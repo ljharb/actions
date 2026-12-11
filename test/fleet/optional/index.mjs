@@ -339,6 +339,27 @@ test('fleet/optional: a dry run writes its own gist, and changes no issue', (t) 
 	t.end();
 });
 
+test('fleet/optional: checks only the repositories the `committer` input maintains', (t) => {
+	const { status, stdout, requests } = run(
+		{
+			installations: [{ id: 1, account: { login: 'ljharb' } }],
+			installationRepos: { 1: [installedRepo('ljharb', 'own'), installedRepo('other', 'theirs'), installedRepo('other', 'unmaintained')] },
+			repos: { 'ljharb/own': repo(), 'other/theirs': repo(), 'other/unmaintained': repo() },
+			commits: { 'other/theirs': 1 },
+		},
+		{},
+		{ INPUT_COMMITTER: 'ljharb', 'INPUT_DRY-RUN': 'true' },
+	);
+	t.equal(status, 0, 'exits successfully');
+	t.match(stdout, /^0 of 2 repositories have optional-job failures; [^\n]*; dry run: no issue changes$/m, 'only the maintained repositories are checked');
+	t.deepEqual(
+		requests.filter((r) => (/\/commits\?/).test(r.path)).map((r) => r.path),
+		['/repos/other/theirs/commits?committer=ljharb&per_page=1', '/repos/other/unmaintained/commits?committer=ljharb&per_page=1'],
+		'each one in another account is checked for the `committer` input’s commits',
+	);
+	t.end();
+});
+
 test('fleet/optional: closes the issue when nothing fails, and reopens it when something does', (t) => {
 	const clean = run({
 		installations: [{ id: 1, account: { login: 'ljharb' } }],

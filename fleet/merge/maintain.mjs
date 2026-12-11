@@ -622,10 +622,19 @@ export async function maintainPR(
 /**
  * Keeps every open PR of the App's up to date (see `maintainPR`): each public one's outcome is logged, and nothing about a private one.
  * A repository's failure stops its other PRs until the next run. Returns how many public repositories (or installations) failed, but for those GitHub failed (see `isTransient`), or refused for a rate limit (see `isRateLimited`), which are only warned about, since the next run tries them again.
- * @type {(auth: Auth, accounts: Set<string>, options: { bot: () => Promise<string>, serverURL: string }) => Promise<number>}
+ * Only the repositories `committer` maintains are kept up to date (see `reposWithAppPRs`).
+ * @type {(auth: Auth, accounts: Set<string>, options: { bot: () => Promise<string>, serverURL: string, committer: string }) => Promise<number>}
  */
-export async function maintain(auth, accounts, { bot, serverURL }) {
-	const { repos, failures } = await reposWithAppPRs(auth, accounts, permissions);
+export async function maintain(
+	auth,
+	accounts,
+	{
+		bot,
+		serverURL,
+		committer,
+	},
+) {
+	const { repos, failures } = await reposWithAppPRs(auth, accounts, { needs: permissions, committer });
 	if (repos.length === 0) {
 		core.info('no open PRs from the App’s branches to keep up to date');
 		return failures;

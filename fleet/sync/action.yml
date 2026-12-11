@@ -12,6 +12,10 @@ inputs:
     description: 'space- or comma-separated accounts (users or orgs) whose App installations may be processed; any other installation is ignored (default: the owner of the repository running this)'
     required: false
     default: ''
+  committer:
+    description: 'the login that decides which forks are maintained here, and so synced: a fork is when it’s in this login’s own account, or this login has committed (as committer, not only as author) to its default branch; with none, every installed fork is'
+    required: false
+    default: ${{ github.repository_owner }}
   dry-run:
     description: 'compare each fork with its upstream, and summarize what would be synced, but sync nothing'
     required: false

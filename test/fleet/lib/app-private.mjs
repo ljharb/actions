@@ -135,6 +135,47 @@ test('discover: a private `.github` repository’s defaults apply only to privat
 	t.notOk('withheld' in find(states, 'ljharb/plain'), 'nothing is withheld, since nothing private is applied');
 });
 
+test('discover: checking whether a private repository is maintained logs nothing, and its failure says only its status', async (t) => {
+	/** @type {string[]} */
+	const warnings = [];
+	const { warn } = console;
+	console.warn = (/** @type {unknown[]} */ ...args) => { warnings.push(args.join(' ')); };
+	t.teardown(() => {
+		console.warn = warn;
+	});
+	// registered before the mocked API's own, so that these replies (each used once), which GitHub deprecates, win
+	nock('https://api.github.com')
+		.get('/repos/acme/visible/commits')
+		.query(true)
+		.reply(200, [{ sha: 'a' }], { deprecation: 'true' })
+		.get('/repos/acme/secret/commits')
+		.query(true)
+		.reply(200, [{ sha: 'b' }], { deprecation: 'true' });
+	setup(t, {
+		installations: [{ id: 400, account: { login: 'acme' } }],
+		installationRepos: {
+			400: [
+				installedRepo('acme', 'visible'),
+				installedRepo('acme', 'secret', { private: true }),
+				installedRepo('acme', 'hidden', { private: true }),
+			],
+		},
+		repos: {
+			'acme/visible': { data: {} },
+			'acme/secret': { data: { isPrivate: true } },
+			'acme/hidden': { data: { isPrivate: true } },
+		},
+		commits: { 'acme/hidden': { status: 404, body: { message: 'Not Found: acme/hidden' } } },
+	});
+
+	const { states, failures } = await discover(appAuth('1', privateKey()), new Set(['acme']), { committer: 'ljharb' });
+	t.deepEqual(failures, [], 'no failures');
+	t.deepEqual(states.map((s) => s.repository), ['acme/hidden', 'acme/secret', 'acme/visible'], 'every repository is kept: two maintained, and one that couldn’t be told');
+	t.equal(find(states, 'acme/hidden').stateError, 'whether it’s maintained here could not be told (HTTP 404)', 'a private one’s check’s failure is only its status');
+	t.ok(warnings.some((w) => w.includes('/repos/acme/visible/commits')), 'a public repository’s check logs its deprecation warning, which quotes the URL');
+	t.notOk(warnings.join('\n').includes('secret') || warnings.join('\n').includes('hidden'), 'a private repository’s logs nothing');
+});
+
 test('octokitFor', async (t) => {
 	setup(t, {});
 	/** @type {string[]} */

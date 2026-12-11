@@ -12,6 +12,10 @@ inputs:
     description: 'space- or comma-separated accounts (users or orgs) whose repositories’ queued PRs may be merged, and whose App PRs are kept up to date; any other’s queued PRs are dropped (default: the owner of the repository running this)'
     required: false
     default: ''
+  committer:
+    description: 'the login that decides which repositories are maintained here, and so have their App PRs kept up to date: an installed repository is when it’s in this login’s own account, or this login has committed (as committer, not only as author) to its default branch; with none, every installed repository is'
+    required: false
+    default: ${{ github.repository_owner }}
 runs:
   using: node24
   main: ./index.mjs

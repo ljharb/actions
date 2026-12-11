@@ -481,7 +481,11 @@ async function main() {
 		fail(error);
 	}
 	try {
-		const failed = await maintain(auth, accounts, { bot: app.bot, serverURL: GITHUB_SERVER_URL });
+		const failed = await maintain(auth, accounts, {
+			bot: app.bot,
+			serverURL: GITHUB_SERVER_URL,
+			committer: core.getInput('committer'),
+		});
 		if (failed > 0) {
 			core.setFailed(`the App’s open PRs could not all be kept up to date (failures: ${failed})`);
 		}

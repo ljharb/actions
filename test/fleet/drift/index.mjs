@@ -820,15 +820,15 @@ test('fleet/drift: checks a fork’s source, per the `source-accounts` and `comm
 	};
 	const { status, stdout, requests, summary } = run(scenario, {
 		'INPUT_SOURCE-ACCOUNTS': 'someone, upstream',
-		INPUT_COMMITTER: 'the-committer',
+		INPUT_COMMITTER: 'LJHarb',
 		'INPUT_DRY-RUN': 'true',
 	});
 
 	t.equal(status, 0, 'exits successfully');
 	t.match(stdout, /^1 of 2 repositories have discrepancies; the full report is https:\/\/gist\.github\.com\/new-gist; dry run: no issue changes$/m, 'the source is checked, and the forks are not');
 	const commits = matching(requests, 'GET', /\/commits\?/);
-	t.deepEqual(commits.map((r) => r.path.split('?')[0]), ['/repos/Upstream/source/commits'], 'only the source in an allowed account is checked for commits');
-	t.equal(new URLSearchParams(commits[0].path.split('?')[1]).get('committer'), 'the-committer', 'by the `committer` input');
+	t.deepEqual(commits.map((r) => r.path.split('?')[0]), ['/repos/Upstream/source/commits'], 'only the source in an allowed account is checked for commits; an installed repository in the committer’s own account (in any case) never is');
+	t.equal(new URLSearchParams(commits[0].path.split('?')[1]).get('committer'), 'LJHarb', 'by the `committer` input');
 	const full = gistContent(t, requests);
 	t.ok(full.includes(accountTable('Upstream', '1 repository', [
 		row('https://github.com', 'Upstream/source', {
@@ -841,7 +841,7 @@ test('fleet/drift: checks a fork’s source, per the `source-accounts` and `comm
 
 	const created = run({ ...scenario, issues: [] }, {
 		'INPUT_SOURCE-ACCOUNTS': 'upstream',
-		INPUT_COMMITTER: 'the-committer',
+		INPUT_COMMITTER: 'LJHarb',
 	});
 	t.equal(created.status, 0, 'exits successfully, when not a dry run');
 	const writes = issueWrites(created.requests);
@@ -854,10 +854,28 @@ test('fleet/drift: checks a fork’s source, per the `source-accounts` and `comm
 	t.match(none.stdout, /^0 of 1 repositories have discrepancies; [^\n]*; dry run: no issue changes$/m, 'without a committer, no source is checked');
 	t.deepEqual(matching(none.requests, 'GET', /\/commits\?/), [], 'and no commits are listed');
 
-	const unset = run(scenario, { INPUT_COMMITTER: 'the-committer', 'INPUT_DRY-RUN': 'true' });
+	const unset = run(scenario, { INPUT_COMMITTER: 'LJHarb', 'INPUT_DRY-RUN': 'true' });
 	t.match(unset.stdout, /^0 of 1 repositories have discrepancies; [^\n]*; dry run: no issue changes$/m, 'without source accounts, no source is checked');
 	t.deepEqual(matching(unset.requests, 'GET', /\/commits\?/), [], 'and no commits are listed');
 
+	t.end();
+});
+
+test('fleet/drift: checks only the repositories the `committer` input maintains', (t) => {
+	const { status, stdout, requests } = run({
+		installations: [{ id: 1, account: { login: 'ljharb' } }],
+		installationRepos: { 1: [installedRepo('ljharb', 'own'), installedRepo('other', 'theirs'), installedRepo('other', 'unmaintained')] },
+		repos: { 'ljharb/own': repo(), 'other/theirs': repo(), 'other/unmaintained': repo() },
+		commits: { 'other/theirs': 1 },
+	}, { INPUT_COMMITTER: 'ljharb', 'INPUT_DRY-RUN': 'true' });
+	t.equal(status, 0, 'exits successfully');
+	t.match(stdout, /^0 of 2 repositories have discrepancies; [^\n]*; dry run: no issue changes$/m, 'only the maintained repositories are checked');
+	t.deepEqual(
+		matching(requests, 'GET', /\/commits\?/).map((r) => r.path),
+		['/repos/other/theirs/commits?committer=ljharb&per_page=1', '/repos/other/unmaintained/commits?committer=ljharb&per_page=1'],
+		'each one in another account is checked for the `committer` input’s commits',
+	);
+	t.notOk(requests.some((r) => r.path === '/graphql' && JSON.stringify(r.body.variables).includes('unmaintained')), 'and one that isn’t maintained is never read');
 	t.end();
 });
 

@@ -201,7 +201,7 @@ function replyBodies({
 }
 
 /**
- * Every repository the App is installed on, in an allowed account; how many installations couldn't be read; and the logins of the accounts whose installation is waiting on them to approve the App's permissions, or those a command `needs` (see `discover`).
+ * Every repository the App is installed on, in an allowed account, that the `committer` input maintains (see `maintainedBy` in `../lib/app.mjs`), where one whose check failed has that failure as its `stateError`; how many installations couldn't be read; and the logins of the accounts whose installation is waiting on them to approve the App's permissions, or those a command `needs` (see `discover`).
  * @type {(auth: Context['auth'], needs?: Record<string, string>) => Promise<{ states: RepoState[], unread: number, waiting: string[] }>}
  */
 async function installed(auth, needs = {}) {
@@ -211,7 +211,7 @@ async function installed(auth, needs = {}) {
 		states,
 		failures,
 		waiting,
-	} = await discover(auth, accounts, { needs });
+	} = await discover(auth, accounts, { needs, committer: core.getInput('committer') });
 	failures.forEach(({ scope, message }) => {
 		core.warning(`${scope}: ${message}`);
 	});

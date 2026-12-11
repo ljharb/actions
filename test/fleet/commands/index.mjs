@@ -338,6 +338,27 @@ test('fleet/commands: a reply too long for one comment goes on in more, with not
 	t.end();
 });
 
+test('fleet/commands: considers only the repositories the `committer` input maintains', (t) => {
+	const { status, requests } = run(t, {
+		event: { issue: report, comment: comment('/dry-run fix ljharb/* other/*') },
+		github: {
+			installations: [{ id: 1, account: { login: 'ljharb' } }],
+			installationRepos: { 1: [installedRepo('ljharb', 'own'), installedRepo('other', 'theirs'), installedRepo('other', 'unmaintained')] },
+			repos: { 'ljharb/own': repo(), 'other/theirs': repo(), 'other/unmaintained': repo() },
+			commits: { 'other/theirs': 1 },
+		},
+		env: { INPUT_COMMITTER: 'ljharb' },
+	});
+	t.equal(status, 0, 'exits successfully');
+	t.deepEqual(
+		matching(requests, 'GET', /\/commits\?/).map((r) => r.path),
+		['/repos/other/theirs/commits?committer=ljharb&per_page=1', '/repos/other/unmaintained/commits?committer=ljharb&per_page=1'],
+		'each one in another account is checked for the `committer` input’s commits',
+	);
+	t.notOk(requests.some((r) => r.path === '/graphql' && JSON.stringify(r.body.variables).includes('unmaintained')), 'and one that isn’t maintained is never read');
+	t.end();
+});
+
 test('fleet/commands: dry run', (t) => {
 	const drifted = replacing('rebase.yml', 'nope\n');
 	const { status, stdout, requests, summary } = run(t, {

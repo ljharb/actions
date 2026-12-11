@@ -26,7 +26,7 @@ async function main() {
 		forks,
 		failures,
 		waiting,
-	} = await discoverForks(auth, accounts, { needs: syncNeeds(dryRun) });
+	} = await discoverForks(auth, accounts, { needs: syncNeeds(dryRun), committer: core.getInput('committer') });
 	failures.forEach(({ scope, message }) => {
 		core.warning(`${scope}: ${message}`);
 	});

@@ -94,7 +94,8 @@ let current = () => {};
  * Comments the bot posted on a PR in earlier runs (`posted`, which this adds to) are listed as its comments.
  * With `offline`, the server's repository is out of reach while it runs, so that anything that clones it fails.
  * With `partial`, it's cloned by a `file://` URL from a server that allows filters, so that a clone is really as shallow, and as partial, as asked for (a local clone ignores `--depth` and `--filter`).
- * @type {(t: Test, options: { server: Server, github: Scenario, merge: MergeScenario, posted?: Comment[], offline?: boolean, partial?: boolean }) => Promise<{ errors: number, stdout: string, requests: Recorded[] }>}
+ * `committer` is the login whose repositories are maintained (unspecified, `ljharb`, whose own account every scenario's repositories are in, unless it says otherwise).
+ * @type {(t: Test, options: { server: Server, github: Scenario, merge: MergeScenario, posted?: Comment[], offline?: boolean, partial?: boolean, committer?: string }) => Promise<{ errors: number, stdout: string, requests: Recorded[] }>}
  */
 async function run(
 	t,
@@ -105,6 +106,7 @@ async function run(
 		posted = [],
 		offline = false,
 		partial = false,
+		committer = 'ljharb',
 	},
 ) {
 	current();
@@ -161,6 +163,7 @@ async function run(
 		errors = await maintain(appAuth('1', privateKey()), new Set(['ljharb']), {
 			bot: () => Promise.resolve(bot.name),
 			serverURL: partial ? `file://${server.serverURL}` : server.serverURL,
+			committer,
 		});
 	} finally {
 		process.stdout.write = write;
@@ -352,7 +355,62 @@ test('maintain: with no open PRs from the App’s branches, exits fast', async (
 		merge: {},
 	});
 	t.equal(others.errors, 0, 'nothing failed');
-	t.deepEqual(logged(others.stdout), ['no open PRs from the App’s branches to keep up to date'], 'an archived repository, a fork, one with no such PRs, one that can’t be read, an ignored one, another account’s, and a suspended installation’s have none');
+	t.deepEqual(logged(others.stdout), ['no open PRs from the App’s branches to keep up to date'], 'an archived repository, a fork, one with no such PRs, one that can’t be read, one in another account, another account’s, and a suspended installation’s have none');
+	t.end();
+});
+
+test('maintain: only a repository the committer maintains is kept up to date, and one whether it is can’t be told for is skipped', async (t) => {
+	const server = setup(t);
+	const names = ['mine', 'theirs', 'unmaintained', 'empty', 'refused', 'failing', 'limited', 'secret', 'quiet'];
+	/** @type {(name: string) => string} */
+	function ownerOf(name) {
+		return name === 'mine' ? 'LJHarb' : 'other';
+	}
+	const { errors, stdout, requests } = await run(t, {
+		server,
+		github: {
+			// an allowed account's installation, which lists another account's repositories too, as any installation's could be in this one's
+			installations: [{ id: 1, account: { login: 'ljharb' } }],
+			installationRepos: { 1: names.map((name) => installedRepo(ownerOf(name), name, { private: name === 'secret' })) },
+			repos: Object.fromEntries(names.map((name) => [
+				`${ownerOf(name)}/${name}`,
+				{
+					data: {
+						isArchived: false,
+						isFork: false,
+						p0: { totalCount: name === 'quiet' ? 0 : 1 },
+						p1: { totalCount: 0 },
+					},
+				},
+			])),
+			commits: {
+				'other/theirs': 1,
+				'other/empty': { status: 409, body: { message: 'Git Repository is empty.' } },
+				'other/refused': { status: 404, body: { message: 'other/refused is gone' } },
+				'other/failing': { status: 502, body: { message: 'Bad Gateway' } },
+				'other/limited': { status: 429, body: { message: 'Too Many Requests' } },
+				'other/secret': { status: 404, body: { message: 'other/secret is gone' } },
+			},
+		},
+		merge: {},
+	});
+	t.equal(errors, 1, 'only a public repository GitHub refused to check fails the run');
+	t.deepEqual(
+		Array.from(new Set(requests.filter((r) => (/\/pulls\?/).test(r.path)).map((r) => r.path.split('/').slice(2, 4).join('/')))),
+		['LJHarb/mine', 'other/theirs'],
+		'one in the committer’s own account, and one they committed to, are kept up to date; none that isn’t maintained, or that can’t be told about',
+	);
+	t.deepEqual(
+		requests.filter((r) => (/\/commits\?/).test(r.path)).map((r) => r.path),
+		['theirs', 'unmaintained', 'empty', 'refused', 'failing', 'limited', 'secret'].map((name) => `/repos/other/${name}/commits?committer=ljharb&per_page=1`),
+		'each with an open PR of the App’s, in another account, is checked once, in order; never one in the committer’s own account, nor one with no such PR',
+	);
+	const lines = stdout.split('\n');
+	t.ok(lines.includes('::warning::other/refused: whether it’s maintained here could not be told (HTTP 404)'), 'a public one GitHub refused to check is warned about, with only its status');
+	t.ok(lines.includes('::warning::other/failing: whether it’s maintained here could not be told (HTTP 502); GitHub failing doesn’t fail the run, and the next run tries it again'), 'one GitHub failed to check is only warned about');
+	t.ok(lines.includes('::warning::other/limited: whether it’s maintained here could not be told (HTTP 429, rate limited); GitHub’s rate limit doesn’t fail the run, and the next run tries it again'), 'as is one GitHub refused for a rate limit');
+	t.notOk(stdout.includes('secret') || stdout.includes('is gone'), 'a private one is never shown, nor is what GitHub said');
+	t.equal(requests.find((r) => r.path.endsWith('/access_tokens'))?.body.permissions.contents, 'read', 'the token finding them can read their commits');
 	t.end();
 });
 

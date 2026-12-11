@@ -6,6 +6,7 @@ import { fixBranch, readmeBranch, relockBranch } from '../../../fleet/lib/branch
 import { replyMarker } from '../../../fleet/commands/replies.mjs';
 import { parseCommand } from '../../../fleet/commands/syntax.mjs';
 import { marker as saidMarker } from '../../../fleet/lib/said.mjs';
+import { installedRepo } from '../lib/helpers/github.mjs';
 import { botEmail, prCommit } from '../commands/helpers/merge.mjs';
 import {
 	bot,
@@ -81,6 +82,32 @@ test('fleet/merge: an empty queue is only read, and then there are no PRs to kee
 		);
 		t.deepEqual(requests[1].body, { repositories: ['actions'], permissions: { actions_variables: 'write' } }, `${label}: with a token that can only read and write this repository’s variables`); // eslint-disable-line camelcase
 	});
+	t.end();
+});
+
+test('fleet/merge: keeps up to date only the PRs in repositories the `committer` input maintains', (t) => {
+	const names = ['ljharb/own', 'other/theirs', 'other/unmaintained'];
+	const { status, requests } = runScript(t, script, {
+		merge: {},
+		github: {
+			installations: [{ id: 1, account: { login: 'ljharb' } }],
+			installationRepos: { 1: names.map((name) => installedRepo(name.split('/')[0], name.split('/')[1])) },
+			repos: Object.fromEntries(names.map((name) => [name, { data: { isArchived: false, isFork: false, p0: { totalCount: 1 } } }])),
+			commits: { 'other/theirs': 1 },
+		},
+		env: { INPUT_COMMITTER: 'ljharb' },
+	});
+	t.equal(status, 0, 'exits successfully');
+	t.deepEqual(
+		matching(requests, 'GET', /\/commits\?/).map((r) => r.path),
+		['/repos/other/theirs/commits?committer=ljharb&per_page=1', '/repos/other/unmaintained/commits?committer=ljharb&per_page=1'],
+		'each one in another account is checked for the `committer` input’s commits',
+	);
+	t.deepEqual(
+		Array.from(new Set(matching(requests, 'GET', /\/pulls\?/).map((r) => r.path.split('/').slice(2, 4).join('/')))),
+		['ljharb/own', 'other/theirs'],
+		'and only the maintained ones’ PRs are looked at',
+	);
 	t.end();
 });
 

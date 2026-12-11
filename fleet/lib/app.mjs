@@ -6,7 +6,6 @@ import { retry as retryPlugin } from '@octokit/plugin-retry';
 
 import { npmReadme, readmePath } from '../readme/readme.mjs';
 import { mergeConfig, parseConfig } from './config.mjs';
-import { isIgnored } from './ignored.mjs';
 import { accountLogin, awaitingApproval } from './installations.mjs';
 
 /** @typedef {ReturnType<typeof getOctokit>} Octokit */
@@ -47,10 +46,16 @@ import { accountLogin, awaitingApproval } from './installations.mjs';
 /** @typedef {{ name: string, full_name: string, private: boolean, fork?: boolean, owner: { login: string } }} InstalledRepo */
 /** @typedef {ReturnType<typeof parseConfig> & { private?: boolean }} AccountDefaults */
 /** @typedef {{ installationId: number, account: AccountDefaults, external: boolean }} Context */
+// `committer` decides which installed repositories are maintained, and so processed, and which forks' sources are (see `maintainedBy`)
 /** @typedef {{ sourceAccounts?: Set<string>, committer?: string }} Options */
+/** @typedef {(repository: string, reader: () => Promise<Octokit>) => Promise<boolean>} Maintained */
 /**
  * @template {RepoState} T
- * @typedef {{ keep: (repo: InstalledRepo) => boolean, read: (octokit: Octokit, context: Context, batch: InstalledRepo[]) => Promise<T[]> }} Reading
+ * @typedef {{
+ *   keep: (repo: InstalledRepo) => boolean,
+ *   read: (octokit: Octokit, context: Context, batch: InstalledRepo[]) => Promise<T[]>,
+ *   maintained: (repo: InstalledRepo, reader: () => Promise<Octokit>) => Promise<boolean>,
+ * }} Reading
  */
 /** @import { Installation } from './installations.mjs' */
 
@@ -539,35 +544,7 @@ async function readOctokit(auth, installationId) {
 	return octokitFor(await installationToken(auth, installationId, { permissions: readPermissions }), false);
 }
 
-/**
- * @template {RepoState} T
- * @param {ReturnType<typeof createAppAuth>} auth
- * @param {Installation} installation
- * @param {Reading<T>} reading
- * @returns {Promise<T[]>}
- */
-async function installationStates(auth, installation, { keep, read }) {
-	const octokit = await readOctokit(auth, installation.id);
-	const repos = (await octokit.paginate('GET /installation/repositories', { per_page: 100 })) // eslint-disable-line camelcase
-		.filter((r) => !isIgnored(r.full_name) && keep(r));
-	if (repos.length === 0) {
-		return [];
-	}
-	const context = {
-		installationId: installation.id,
-		account: await accountDefaults(octokit, accountLogin(installation)),
-		external: false,
-	};
-	/** @type {T[]} */
-	const states = [];
-	// one batch at a time per installation, to stay well clear of GraphQL rate and resource limits
-	for (let i = 0; i < repos.length; i += batchSize) {
-		states.push(...await read(octokit, context, repos.slice(i, i + batchSize))); // eslint-disable-line no-await-in-loop
-	}
-	return states;
-}
-
-// the App can't see anyone's permissions on a repository it isn't installed on, so a commit whose committer is `committer` stands in for write access; that also counts their commits in PRs merged with a merge commit, so the allowed source accounts are the real gate
+// the App can't see anyone's permissions on a repository (and a fork's source isn't even one it's installed on), so a commit whose committer is `committer` stands in for write access; that also counts their commits in PRs merged with a merge commit, so the allowed accounts, and source accounts, are the real gate
 /** @type {(octokit: Octokit, repository: string, committer: string) => Promise<boolean>} */
 async function hasCommitted(octokit, repository, committer) {
 	const [owner, repo] = repository.split('/');
@@ -588,9 +565,106 @@ async function hasCommitted(octokit, repository, committer) {
 	}
 }
 
+/**
+ * Whether a repository is maintained here by `committer`, and so processed: when it's in `committer`'s own account, or `committer` has committed to its default branch (see `hasCommitted`), which reads it with the Octokit `reader` gives, only then. A PR merged in GitHub's web UI has `web-flow` as its committer, so a repository of `committer`'s own may have none of their commits; and a commit `committer` only authored doesn't count, since anyone can merge one. With no `committer`, every repository is. Each repository is checked once, however often it's asked about.
+ * @type {(committer: string) => Maintained}
+ */
+export function maintainedBy(committer) {
+	/** @type {Map<string, Promise<boolean>>} */
+	const checks = new Map();
+	const login = committer.toLowerCase();
+	/** @type {Maintained} */
+	function isMaintained(repository, reader) {
+		const key = repository.toLowerCase();
+		const check = checks.get(key) ?? (!login || key.split('/')[0] === login
+			? Promise.resolve(true)
+			: reader().then((octokit) => hasCommitted(octokit, repository, committer)));
+		checks.set(key, check);
+		return check;
+	}
+	return isMaintained;
+}
+
+/**
+ * A repository's error when whether it's maintained (see `maintainedBy`) couldn't be told, which keeps only its HTTP status (see `failureMessage`).
+ * @type {(error: unknown) => string}
+ */
+export function maintenanceError(error) {
+	return `whether it’s maintained here ${failureMessage(error, 'told')}`;
+}
+
+/**
+ * Each of `repos`, in order, that `maintained` says is (see `maintainedBy`), read with `token`, quiet for a private one (see `octokitFor`); one at a time, to stay clear of secondary rate limits. One whose check failed is kept, with that `error`, so that it's neither silently dropped, nor processed as if it were maintained.
+ * @template {{ full_name: string, private: boolean }} R
+ * @param {string} token
+ * @param {R[]} repos
+ * @param {(repo: R, reader: () => Promise<Octokit>) => Promise<boolean>} maintained
+ * @returns {Promise<({ repo: R } | { repo: R, error: unknown })[]>}
+ */
+export async function maintainedRepos(token, repos, maintained) {
+	/** @type {({ repo: R } | { repo: R, error: unknown })[]} */
+	const kept = [];
+	await repos.reduce(
+		async (previous, repo) => {
+			await previous;
+			try {
+				if (await maintained(repo, async () => octokitFor(token, repo.private))) {
+					kept.push({ repo });
+				}
+			} catch (error) {
+				kept.push({ repo, error });
+			}
+		},
+		Promise.resolve(),
+	);
+	return kept;
+}
+
+/**
+ * @template {RepoState} T
+ * @param {ReturnType<typeof createAppAuth>} auth
+ * @param {Installation} installation
+ * @param {Reading<T>} reading
+ * @returns {Promise<T[]>}
+ */
+async function installationStates(
+	auth,
+	installation,
+	{
+		keep,
+		read,
+		maintained,
+	},
+) {
+	const token = await installationToken(auth, installation.id, { permissions: readPermissions });
+	const octokit = octokitFor(token, false);
+	const listed = (await octokit.paginate('GET /installation/repositories', { per_page: 100 })).filter(keep); // eslint-disable-line camelcase
+	const checked = await maintainedRepos(token, listed, maintained);
+	if (checked.length === 0) {
+		return [];
+	}
+	const repos = checked.map(({ repo }) => repo);
+	const context = {
+		installationId: installation.id,
+		account: await accountDefaults(octokit, accountLogin(installation)),
+		external: false,
+	};
+	/** @type {T[]} */
+	const states = [];
+	// one batch at a time per installation, to stay well clear of GraphQL rate and resource limits
+	for (let i = 0; i < repos.length; i += batchSize) {
+		states.push(...await read(octokit, context, repos.slice(i, i + batchSize))); // eslint-disable-line no-await-in-loop
+	}
+	// one whose check failed is still read, so that it's reported with that error (see `maintenanceError`), as one whose state couldn't be read is
+	return states.map((state, i) => {
+		const check = checked[i];
+		return 'error' in check ? { ...state, stateError: maintenanceError(check.error) } : state;
+	});
+}
+
 /** @typedef {{ repository: string, installationId: number }} Candidate */
 
-// a fork's source, when it's public, unarchived, not ignored, and in an allowed account the App has no installation on at all (an installed account's repositories are its own business, even when its installation failed)
+// a fork's source, when it's public, unarchived, and in an allowed account the App has no installation on at all (an installed account's repositories are its own business, even when its installation failed)
 /** @type {(installed: RepoState[], sourceAccounts: Set<string>, installedAccounts: Set<string>) => Candidate[]} */
 function sourceCandidates(installed, sourceAccounts, installedAccounts) {
 	/** @type {Map<string, Candidate>} */
@@ -603,15 +677,15 @@ function sourceCandidates(installed, sourceAccounts, installedAccounts) {
 	}) => {
 		const key = source?.repository.toLowerCase() ?? '';
 		const owner = key.split('/')[0];
-		if (source && !isPrivate && !source.archived && !source.private && !isIgnored(key) && sourceAccounts.has(owner) && !installedAccounts.has(owner) && !candidates.has(key)) {
+		if (source && !isPrivate && !source.archived && !source.private && sourceAccounts.has(owner) && !installedAccounts.has(owner) && !candidates.has(key)) {
 			candidates.set(key, { repository: source.repository, installationId });
 		}
 	});
 	return Array.from(candidates.values());
 }
 
-// forks are never checked themselves; their sources are, when `committer` has committed to them
-/** @type {(auth: ReturnType<typeof createAppAuth>, installed: RepoState[], options: Required<Options> & { installedAccounts: Set<string> }) => Promise<{ states: RepoState[], failures: Failure[] }>} */
+// forks are never checked themselves; their sources are, when they're maintained (see `maintainedBy`), which needs a `committer`
+/** @type {(auth: ReturnType<typeof createAppAuth>, installed: RepoState[], options: Required<Options> & { installedAccounts: Set<string>, maintained: Maintained }) => Promise<{ states: RepoState[], failures: Failure[] }>} */
 async function sourceStates(
 	auth,
 	installed,
@@ -619,6 +693,7 @@ async function sourceStates(
 		sourceAccounts,
 		committer,
 		installedAccounts,
+		maintained,
 	},
 ) {
 	const candidates = committer ? sourceCandidates(installed, sourceAccounts, installedAccounts) : [];
@@ -631,7 +706,7 @@ async function sourceStates(
 		async (previous, candidate) => {
 			await previous;
 			try {
-				if (await hasCommitted(await readOctokit(auth, candidate.installationId), candidate.repository, committer)) {
+				if (await maintained(candidate.repository, () => readOctokit(auth, candidate.installationId))) {
 					committed.push(candidate);
 				}
 			} catch (error) {
@@ -742,7 +817,7 @@ async function readInstallations(auth, accounts, needs, reading) {
 }
 
 /**
- * Every repository the App is installed on in `accounts` (and, per `options`, the sources of their forks), as it is; what couldn't be read; and the logins of the accounts whose installation is waiting on them to approve the permissions reading needs, or `needs` (what the caller then does with them), which aren't failures (see `awaitingApproval`).
+ * Every repository the App is installed on in `accounts` that `committer` maintains (see `maintainedBy`; forks are dropped, so only their sources ever are checked), and, per `options`, the sources of their forks, as it is; one whose check failed has that as its `stateError` (see `maintainedRepos`); what couldn't be read; and the logins of the accounts whose installation is waiting on them to approve the permissions reading needs, or `needs` (what the caller then does with them), which aren't failures (see `awaitingApproval`).
  * @type {(auth: ReturnType<typeof createAppAuth>, accounts: Set<string>, options?: Options & { needs?: Record<string, string> }) => Promise<{ states: RepoState[], failures: Failure[], waiting: string[] }>}
  */
 export async function discover(
@@ -754,17 +829,24 @@ export async function discover(
 		needs = {},
 	} = {},
 ) {
+	const maintained = maintainedBy(committer);
 	const {
 		installations,
 		states: installed,
 		failures,
 		waiting,
-	} = await readInstallations(auth, accounts, needs, { keep: always, read: batchStates });
+	} = await readInstallations(auth, accounts, needs, {
+		keep: always,
+		read: batchStates,
+		// a fork is dropped, whether it's maintained or not, so it's never checked
+		maintained: (r, reader) => (r.fork ? Promise.resolve(true) : maintained(r.full_name, reader)),
+	});
 	const installedAccounts = new Set(installations.map((i) => accountLogin(i).toLowerCase()));
 	const sources = await sourceStates(auth, installed, {
 		sourceAccounts,
 		committer,
 		installedAccounts,
+		maintained,
 	});
 
 	return {
@@ -774,16 +856,21 @@ export async function discover(
 	};
 }
 
-// only forks are read here, and never their sources, so what `discover` finds for every other report never changes
+// only forks are read here, and never their sources, so what `discover` finds for every other report never changes; a fork is maintained as any other repository is (see `maintainedBy`)
 /**
- * @type {(auth: ReturnType<typeof createAppAuth>, accounts: Set<string>, options?: { needs?: Record<string, string> }) => Promise<{ forks: ForkState[], failures: Failure[], waiting: string[] }>}
+ * @type {(auth: ReturnType<typeof createAppAuth>, accounts: Set<string>, options?: { needs?: Record<string, string>, committer?: string }) => Promise<{ forks: ForkState[], failures: Failure[], waiting: string[] }>}
  */
-export async function discoverForks(auth, accounts, { needs = {} } = {}) {
+export async function discoverForks(auth, accounts, { needs = {}, committer = '' } = {}) {
+	const maintained = maintainedBy(committer);
 	const {
 		states,
 		failures,
 		waiting,
-	} = await readInstallations(auth, accounts, needs, { keep: (r) => Boolean(r.fork), read: batchForks });
+	} = await readInstallations(auth, accounts, needs, {
+		keep: (r) => Boolean(r.fork),
+		read: batchForks,
+		maintained: (r, reader) => maintained(r.full_name, reader),
+	});
 	return {
 		forks: states.sort((a, b) => a.repository.localeCompare(b.repository)),
 		failures,

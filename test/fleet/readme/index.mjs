@@ -167,6 +167,23 @@ test('fleet/readme: leaves out a repository whose package isn’t on npm, and re
 	t.end();
 });
 
+test('fleet/readme: checks only the repositories the `committer` input maintains', (t) => {
+	const { status, requests } = run({
+		installations: [{ id: 1, account: { login: 'ljharb' } }],
+		installationRepos: { 1: [installedRepo('ljharb', 'own'), installedRepo('other', 'theirs'), installedRepo('other', 'unmaintained')] },
+		repos: { 'ljharb/own': repo('own'), 'other/theirs': repo('theirs'), 'other/unmaintained': repo('unmaintained') },
+		commits: { 'other/theirs': 1 },
+	}, { env: { INPUT_COMMITTER: 'ljharb', 'INPUT_DRY-RUN': 'true' }, extra: { npm } });
+	t.equal(status, 0, 'exits successfully');
+	t.deepEqual(
+		requests.filter((r) => (/\/commits\?/).test(r.path)).map((r) => r.path),
+		['/repos/other/theirs/commits?committer=ljharb&per_page=1', '/repos/other/unmaintained/commits?committer=ljharb&per_page=1'],
+		'each one in another account is checked for the `committer` input’s commits',
+	);
+	t.notOk(requests.some((r) => r.path === '/graphql' && JSON.stringify(r.body.variables).includes('unmaintained')), 'and one that isn’t maintained is never read');
+	t.end();
+});
+
 test('fleet/readme: an existing report is updated, and swept; with no discrepancies, it’s closed', (t) => {
 	const issue = {
 		number: 10,

@@ -58,7 +58,7 @@ async function main() {
 		states,
 		failures,
 		waiting,
-	} = await discover(auth, accounts, { needs: permissions });
+	} = await discover(auth, accounts, { needs: permissions, committer: core.getInput('committer') });
 	failures.forEach(({ scope, message }) => {
 		core.warning(`${scope}: ${message}`);
 	});
