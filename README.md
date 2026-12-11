@@ -166,7 +166,7 @@ and define, anywhere in it:
 [downloads-url]: https://npm-stat.com/charts.html?package=NAME
 [codecov-image]: https://codecov.io/gh/OWNER/REPO/branch/BRANCH/graphs/badge.svg
 [codecov-url]: https://app.codecov.io/gh/OWNER/REPO/
-[actions-image]: https://img.shields.io/github/check-suites/OWNER/REPO/BRANCH
+[actions-image]: https://img.shields.io/github/check-runs/OWNER/REPO/BRANCH
 [actions-url]: https://github.com/OWNER/REPO/actions
 ```
 

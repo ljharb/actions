@@ -70,7 +70,7 @@ export function definitions({
 		['downloads-url', `https://npm-stat.com/charts.html?package=${name}`],
 		['codecov-image', `https://codecov.io/gh/${repository}/branch/${branch}/graphs/badge.svg`],
 		['codecov-url', `https://app.codecov.io/gh/${repository}/`],
-		['actions-image', `https://img.shields.io/github/check-suites/${repository}/${branch}`],
+		['actions-image', `https://img.shields.io/github/check-runs/${repository}/${branch}`],
 		['actions-url', `https://github.com/${repository}/actions`],
 	];
 }

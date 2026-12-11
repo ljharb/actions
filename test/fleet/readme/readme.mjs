@@ -138,7 +138,7 @@ test('readme: definitions for a plain package name', (t) => {
 		['downloads-url', 'https://npm-stat.com/charts.html?package=foo'],
 		['codecov-image', 'https://codecov.io/gh/ljharb/foo/branch/main/graphs/badge.svg'],
 		['codecov-url', 'https://app.codecov.io/gh/ljharb/foo/'],
-		['actions-image', 'https://img.shields.io/github/check-suites/ljharb/foo/main'],
+		['actions-image', 'https://img.shields.io/github/check-runs/ljharb/foo/main'],
 		['actions-url', 'https://github.com/ljharb/foo/actions'],
 	], 'every definition, in the order they are added');
 	t.end();
@@ -155,9 +155,28 @@ test('readme: definitions for a scoped package name use the name for npm URLs an
 		['downloads-url', 'https://npm-stat.com/charts.html?package=@scope/name'],
 		['codecov-image', 'https://codecov.io/gh/scope/name/branch/trunk/graphs/badge.svg'],
 		['codecov-url', 'https://app.codecov.io/gh/scope/name/'],
-		['actions-image', 'https://img.shields.io/github/check-suites/scope/name/trunk'],
+		['actions-image', 'https://img.shields.io/github/check-runs/scope/name/trunk'],
 		['actions-url', 'https://github.com/scope/name/actions'],
 	], 'every definition, for a scoped package');
+	t.end();
+});
+
+test('readme: the CI badge is the `check-runs` one the fleet’s READMEs use, and a `check-suites` one is fixed to it', (t) => {
+	const runs = '[actions-image]: https://img.shields.io/github/check-runs/ljharb/foo/main';
+	const suites = '[actions-image]: https://img.shields.io/github/check-suites/ljharb/foo/main';
+	/** @type {(actionsImage: string) => string[]} */
+	const withActionsImage = (actionsImage) => definitionLines().map((line) => (line.startsWith('[actions-image]:') ? actionsImage : line));
+
+	const real = fixture('check-runs CI badge', canonical({ defs: withActionsImage(runs) }));
+	t.deepEqual(drift(real, identity), [], 'a README with the fleet’s `check-runs` CI badge has no drift');
+	t.equal(fixReadme(real, identity).text, real, 'and fixing it changes nothing');
+	t.equal(fixReadme(real, identity, only('links')).text, real, 'nor does fixing only its links');
+
+	const old = fixture('check-suites CI badge', canonical({ defs: withActionsImage(suites) }));
+	t.deepEqual(drift(old, identity), ['links'], 'a README with a `check-suites` CI badge has links drift');
+	const fixed = fixReadme(old, identity, only('links')).text;
+	t.equal(fixed, real, 'and fixing its links writes the `check-runs` one, in place');
+	t.deepEqual(drift(fixed, identity), [], 'which then has no drift');
 	t.end();
 });
 
@@ -382,7 +401,7 @@ const obsoleteFixedDefs = [
 	'[npm-badge-png]: https://nodei.co/npm/foo.png?downloads=true&stars=true',
 	'[codecov-image]: https://codecov.io/gh/ljharb/foo/branch/main/graphs/badge.svg',
 	'[codecov-url]: https://app.codecov.io/gh/ljharb/foo/',
-	'[actions-image]: https://img.shields.io/github/check-suites/ljharb/foo/main',
+	'[actions-image]: https://img.shields.io/github/check-runs/ljharb/foo/main',
 	'[actions-url]: https://github.com/ljharb/foo/actions',
 ];
 
@@ -1469,7 +1488,7 @@ test('readme: the realistic READMEs’ fixes keep what they should', (t) => {
 
 	const crlfFixed = fixReadme(crlf.text, crlf.id).text;
 	t.ok(crlfFixed.endsWith('[actions-url]: https://github.com/inspect-js/is-callable/actions\r\n[package-url]: https://npmjs.com/package/is-callable\r\n[npm-version-svg]: https://versionbadg.es/inspect-js/is-callable.svg\r\n[npm-badge-png]: https://nodei.co/npm/is-callable.png?downloads=true&stars=true\r\n'), 'the missing definitions are appended after the last kept one, with CRLF, ending the file with a newline');
-	t.ok(crlfFixed.includes('[actions-image]: https://img.shields.io/github/check-suites/inspect-js/is-callable/main\r\n'), 'the old actions-image definition is rewritten in place');
+	t.ok(crlfFixed.includes('[actions-image]: https://img.shields.io/github/check-runs/inspect-js/is-callable/main\r\n'), 'the old actions-image definition is rewritten in place');
 
 	const proseFixed = fixReadme(prose.text, prose.id).text;
 	t.ok(proseFixed.startsWith(`${headingFor('has-symbols')}\n\n${standardBadges[0]}`), 'the heading and badges are inserted at the top');
