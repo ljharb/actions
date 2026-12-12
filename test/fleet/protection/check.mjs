@@ -282,7 +282,8 @@ test('readAllMaintainers', async (t) => {
 		'could not be read',
 	], 'how many maintainers each has, in their order, or why that couldn’t be read, without what GitHub said');
 	const tokens = requests.filter((r) => (/\/access_tokens$/).test(r.path));
-	t.deepEqual(tokens.map((r) => r.body), [{ permissions: { metadata: 'read' } }], 'with one token per installation, that can only read metadata');
+	t.deepEqual(tokens.map((r) => r.body), [{ permissions: { metadata: 'read', administration: 'read' } }], 'with one token per installation, that can only read metadata, and its administration, which listing its teams takes');
+	t.notOk(requests.some((r) => (/\/teams|\/permission$/).test(r.path)), 'a user’s repository’s teams aren’t read, nor are any of its members asked about');
 });
 
 test('readMaintainers: its organization’s owners, and who isn’t a maintainer of their own', async (t) => {
@@ -332,7 +333,18 @@ test('readAllMaintainers: organizations’ owners', async (t) => {
 			repoState({ owner: 'nvm-sh', name: 'nvm', repository: 'nvm-sh/nvm', installationId: 2 }),
 			repoState({ name: 'c', repository: 'ljharb/c', installationId: 3 }),
 		],
-		new Map([[1, { logins: ['esshimowner'] }], [2, { error: 'are unknown: why' }]]),
+		new Map([
+			[
+				1,
+				{
+					owners: ['esshimowner'],
+					members: [],
+					teams: new Map(),
+					base: false,
+				},
+			],
+			[2, { error: 'are unknown: why' }],
+		]),
 	);
 	t.deepEqual(read, [
 		{ count: 2 },
@@ -341,6 +353,209 @@ test('readAllMaintainers: organizations’ owners', async (t) => {
 		{ count: 1 },
 	], 'its organization’s owners count, unless its account’s defaults exclude them; when they couldn’t be read, its maintainers are unknown, with why; a user’s repository has only its collaborators');
 	t.notOk(requests.some((r) => r.path.startsWith('/repos/nvm-sh/nvm/collaborators')), 'whose collaborators aren’t read then');
+});
+
+test('readMaintainers: its teams', async (t) => {
+	const requests = setup(t, {
+		collaborators: {
+			'jsx-eslint/a11y': [collaborator('ljharb', admin)],
+			'jsx-eslint/secret': [collaborator('ljharb', admin)],
+			'jsx-eslint/unseen': [collaborator('ljharb', admin)],
+			'jsx-eslint/failing': [collaborator('ljharb', admin)],
+		},
+		repoTeams: {
+			'jsx-eslint/a11y': [
+				{ slug: 'owners', permissions: admin },
+				{ slug: 'collabs', permissions: { pull: true, push: true } },
+				{ slug: 'maintainers', permissions: { pull: true, push: false, maintain: true } },
+				{ slug: 'triagers', permissions: { pull: true, triage: true, push: false } },
+				{ slug: 'readers', permissions: { pull: true, push: false } },
+				{ slug: 'nothing' },
+				{ slug: 'unlisted', permissions: { pull: true, push: false } },
+			],
+			'jsx-eslint/secret': [{ slug: 'secret', permissions: { pull: true, push: true } }],
+			'jsx-eslint/failing': { status: 403, body: { message: 'secret detail' } },
+		},
+	});
+	const teams = new Map([
+		['owners', ['LJHarb', 'beefancohen']],
+		['collabs', ['ljharb', 'lencioni', 'beefancohen']],
+		['maintainers', ['maintainer']],
+		['triagers', ['triager']],
+		['readers', ['reader']],
+		['nothing', ['nobody']],
+	]);
+	const octokit = octokitFor('token', false);
+	/** @type {(name: string, options?: { owners?: string[], excluded?: string[] }) => Promise<unknown>} */
+	const read = (name, options = {}) => readMaintainers(octokit, { owner: 'jsx-eslint', name }, { ...options, teams });
+	t.deepEqual(await read('a11y'), { count: 4 }, 'the members of each team with write access, or maintain, or admin, count, each once, whatever its case, but not those of a team with less, nor one with no permissions listed');
+	t.deepEqual(await read('a11y', { owners: ['BeefanCohen'], excluded: ['LENCIONI'] }), { count: 3 }, 'a team member who’s also an owner counts once, and one its account’s defaults say isn’t a maintainer of their own doesn’t, whatever its case');
+	t.deepEqual(await read('unseen'), { count: 1 }, 'a repository with no teams listed has only its collaborators');
+	t.deepEqual(await read('secret'), { error: 'are unknown: the members of a team with write access or more to it couldn’t be read' }, 'when the members of a team with write access aren’t known, its maintainers aren’t either, without saying which team');
+	await read('failing').then(
+		() => t.fail('reading its teams fails'),
+		(error) => t.equal(error.status, 403, 'a failure to read its teams is thrown'),
+	);
+	const paths = requests.filter((r) => (/\/teams/).test(r.path)).map((r) => r.path);
+	t.ok(paths.every((p) => p.includes('per_page=100')), 'listing its teams a hundred to a page');
+	t.notOk(requests.some((r) => (/^\/orgs\//).test(r.path)), 'and never reading its organization’s teams again');
+});
+
+test('readMaintainers: its organization’s members, when its base permissions might give them write access', async (t) => {
+	const requests = setup(t, {
+		collaborators: { 'browserify/resolve': [collaborator('ljharb', admin)] },
+		memberPermissions: {
+			'browserify/resolve/defunctzombie': admin,
+			'browserify/resolve/writer': { pull: true, push: true },
+			'browserify/resolve/reader': { pull: true, push: false },
+			'browserify/failing/someone': { status: 502, body: { message: 'secret detail' } },
+		},
+	});
+	const octokit = octokitFor('token', false);
+	/** @type {[string, boolean][]} */
+	const shown = [];
+	/** @type {(name: string, unconfirmed: string[], options?: { owners?: string[], excluded?: string[] }) => Promise<unknown>} */
+	const read = (name, unconfirmed, options = {}) => readMaintainers(octokit, { owner: 'browserify', name }, {
+		...options,
+		unconfirmed,
+		onBase: (write) => shown.push([name, write]),
+	});
+	/** @type {() => string[]} */
+	const asked = () => requests.filter((r) => r.path.endsWith('/permission')).map((r) => r.path.split('/')[5]);
+	t.deepEqual(await read('resolve', ['LJHARB', 'Owner', 'Excluded'], { owners: ['owner'], excluded: ['excluded'] }), { count: 2 }, 'with every one already counted, or excluded, whatever its case');
+	t.deepEqual(asked(), [], 'none are asked about');
+	t.deepEqual(shown, [], 'which shows nothing of its base permissions');
+	t.deepEqual(await read('resolve', ['LJHARB', 'Owner', 'defunctzombie', 'writer'], { owners: ['owner'] }), { count: 4 }, 'each with write access or more counts, asked about one after another');
+	t.deepEqual(asked(), ['defunctzombie', 'writer'], 'but not one already counted, as a collaborator or owner, whatever its case');
+	t.deepEqual(shown, [['resolve', true]], 'which, when each one asked about has it, is taken to show its base permissions give it');
+	requests.length = 0;
+	t.deepEqual(await read('resolve', ['excluded', 'defunctzombie', 'reader', 'writer'], { excluded: ['Excluded'] }), { count: 2 }, 'until one doesn’t have it');
+	t.deepEqual(asked(), ['defunctzombie', 'reader'], 'after which none are asked about, nor is one its account’s defaults say isn’t a maintainer of their own');
+	t.deepEqual(shown, [['resolve', true], ['resolve', false]], 'and that shows its base permissions are below write');
+	requests.length = 0;
+	t.deepEqual(await readMaintainers(octokit, { owner: 'browserify', name: 'resolve' }, { unconfirmed: ['reader', 'writer'] }), { count: 1 }, 'which nothing has to be told');
+	t.deepEqual(asked(), ['reader'], 'still asking about none after that');
+	await read('failing', ['someone']).then(
+		() => t.fail('asking fails'),
+		(error) => t.equal(error.status, 502, 'a failure to ask about one is thrown'),
+	);
+});
+
+test('readAllMaintainers: organizations’ teams and members', async (t) => {
+	const requests = setup(t, {
+		collaborators: {
+			'es-shims/Object.getPrototypeOf': [collaborator('ljharb', admin)],
+			'es-shims/b': [collaborator('ljharb', admin)],
+			'es-shims/secret': [collaborator('ljharb', admin)],
+			'es-shims/teamless': [collaborator('ljharb', admin)],
+			'browserify/resolve': [collaborator('ljharb', admin)],
+			'inspect-js/known': [
+				collaborator('ljharb', admin),
+				collaborator('hidden', admin),
+				collaborator('other', admin),
+			],
+			'inspect-js/a': [collaborator('ljharb', admin)],
+			'inspect-js/b': [collaborator('ljharb', admin)],
+		},
+		repoTeams: {
+			'es-shims/Object.getPrototypeOf': [{ slug: 'getprototypeof', permissions: { pull: true, push: true, maintain: true } }],
+			'es-shims/b': [{ slug: 'triage', permissions: { pull: true, triage: true, push: false } }],
+			'es-shims/teamless': { status: 403, body: { message: 'secret detail' } },
+		},
+		memberPermissions: {
+			'es-shims/Object.getPrototypeOf/defunct': admin,
+			'es-shims/Object.getPrototypeOf/member': { pull: true, push: false },
+			'inspect-js/a/hidden': admin,
+			'inspect-js/a/other': { pull: true, push: true },
+		},
+	});
+	/** @type {(owner: string, name: string, installationId: number, isPrivate?: boolean) => ReturnType<typeof repoState>} */
+	const stateOf = (owner, name, installationId, isPrivate = false) => repoState({
+		owner,
+		name,
+		repository: `${owner}/${name}`,
+		installationId,
+		private: isPrivate,
+	});
+	const read = await readAllMaintainers(
+		appAuth('1', privateKey()),
+		[
+			stateOf('es-shims', 'secret', 1, true),
+			stateOf('es-shims', 'Object.getPrototypeOf', 1),
+			stateOf('es-shims', 'b', 1),
+			stateOf('es-shims', 'teamless', 1),
+			stateOf('browserify', 'resolve', 2),
+			stateOf('inspect-js', 'known', 3),
+			stateOf('inspect-js', 'a', 3),
+			stateOf('inspect-js', 'b', 3),
+		],
+		new Map([
+			[
+				1,
+				{
+					owners: ['ljharb'],
+					members: [
+						'ljharb',
+						'kylegibson-rldatix',
+						'defunct',
+						'member',
+						'other',
+					],
+					teams: new Map([['getprototypeof', ['ljharb', 'kylegibson-rldatix']], ['triage', ['triager']]]),
+					base: false,
+				},
+			],
+			[
+				2,
+				{
+					owners: ['ljharb'],
+					members: ['LJHarb', 'defunctzombie', 'renovate'],
+					teams: new Map(),
+					base: true,
+				},
+			],
+			[
+				3,
+				{
+					owners: ['ljharb'],
+					members: [
+						'ljharb',
+						'hidden',
+						'other',
+					],
+					teams: new Map(),
+					base: false,
+				},
+			],
+		]),
+	);
+	t.deepEqual(read.map((m) => ('error' in m ? m.error : m.count)), [
+		1,
+		3,
+		1,
+		'could not be read (HTTP 403)',
+		3,
+		3,
+		3,
+		3,
+	], 'a team’s members count only where it has write access or more; each member with write access counts, until one shows its organization’s base permissions are below write; every member counts when they’re known not to be, or when each one asked about on one of its repositories had write access; and a failure to read a repository’s teams is only that repository’s');
+	t.deepEqual(requests.filter((r) => r.path.endsWith('/permission')).map((r) => r.path), [
+		'/repos/es-shims/Object.getPrototypeOf/collaborators/defunct/permission',
+		'/repos/es-shims/Object.getPrototypeOf/collaborators/member/permission',
+		'/repos/inspect-js/a/collaborators/hidden/permission',
+		'/repos/inspect-js/a/collaborators/other/permission',
+	], 'asking about its members only until one shows its base permissions are below write, on any of its repositories, public ones first, or each asked about on one has write access; never when none are left to ask about; and never when they’re known to give write access');
+	t.notOk(requests.some((r) => (/^\/orgs\//).test(r.path)), 'never reading an organization again');
+	t.deepEqual(requests.filter((r) => (/\/teams/).test(r.path)).map((r) => r.path.split('?')[0]), [
+		'/repos/es-shims/Object.getPrototypeOf/teams',
+		'/repos/es-shims/b/teams',
+		'/repos/es-shims/teamless/teams',
+		'/repos/browserify/resolve/teams',
+		'/repos/inspect-js/known/teams',
+		'/repos/inspect-js/a/teams',
+		'/repos/inspect-js/b/teams',
+		'/repos/es-shims/secret/teams',
+	], 'listing each of its repositories’ teams once');
 });
 
 test('heldBy', (t) => {

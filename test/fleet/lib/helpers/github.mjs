@@ -93,6 +93,12 @@ Object.assign(requestDefaults, { retries: 0 });
  *   protectionWriteError?: ErrorReply,
  *   collaborators?: Record<string, unknown[] | ErrorReply>,
  *   orgOwners?: Record<string, unknown[] | ErrorReply>,
+ *   orgMembers?: Record<string, unknown[] | ErrorReply>,
+ *   orgBase?: Record<string, string | ErrorReply>,
+ *   orgTeams?: Record<string, { slug: string }[] | ErrorReply>,
+ *   teamMembers?: Record<string, unknown[] | ErrorReply>,
+ *   repoTeams?: Record<string, { slug: string, permissions?: Record<string, boolean> }[] | ErrorReply>,
+ *   memberPermissions?: Record<string, Record<string, boolean> | ErrorReply>,
  *   branches?: Record<string, string[] | ErrorReply>,
  *   renamedBranches?: Record<string, Record<string, string>>,
  *   compare?: Record<string, { ahead_by: number, behind_by: number } | ErrorReply>,
@@ -109,7 +115,12 @@ Object.assign(requestDefaults, { retries: 0 });
  * `protection`, keyed by `owner/name`, is what reading a branch's protection there replies (unspecified, or `null`, a 404 saying it isn't protected): its protection, or an error; an array is what each read replies, in turn, its last one from then on.
  * Writing it replies with what was written, or fails with `protectionWriteError`.
  * `collaborators`, keyed by `owner/name`, are the collaborators listing them there finds (unspecified, none), as many to a page as `per_page` asks, or an error.
- * `orgOwners`, keyed by organization, are the members listing them there finds (unspecified, none), whatever `role` it asks for, as many to a page as `per_page` asks, or an error.
+ * `orgOwners`, keyed by organization, are the members listing them there with `role=admin` finds (unspecified, none), as many to a page as `per_page` asks, or an error;
+ * `orgMembers`, keyed by organization, are the members listing them there with any other `role`, or none, finds (unspecified, its `orgOwners`), as many to a page as `per_page` asks, or an error.
+ * `orgBase`, keyed by organization, is the `default_repository_permission` reading it replies with (unspecified, none at all), or an error.
+ * `orgTeams`, keyed by organization, are the teams listing them there finds (unspecified, none), and `teamMembers`, keyed by `org/slug`, a team's members (unspecified, none), as many to a page as `per_page` asks, or an error.
+ * `repoTeams`, keyed by `owner/name`, are the teams with access listing them there finds (unspecified, none), as many to a page as `per_page` asks, or an error.
+ * `memberPermissions`, keyed by `owner/name/username`, are the `permissions` asking for a user's permission there replies with (unspecified, only `pull`), or an error; without it, asking isn't mocked here.
  */
 /**
  * The token user's gists, listed 100 to a page (as `per_page` asks), most recently updated first, with the names of their `files`;
@@ -311,9 +322,13 @@ export function mockGitHub(scenario, record) {
 		scope.post(/^\/repos\/[^/]+\/[^/]+\/merge-upstream$/),
 		scope.get(/^\/repos\/[^/]+\/[^/]+\/collaborators(?:\?.*)?$/),
 		scope.get(/^\/orgs\/[^/]+\/members(?:\?.*)?$/),
+		scope.get(/^\/orgs\/[^/]+$/),
+		scope.get(/^\/orgs\/[^/]+\/teams(?:\?.*)?$/),
+		scope.get(/^\/orgs\/[^/]+\/teams\/[^/]+\/members(?:\?.*)?$/),
+		scope.get(/^\/repos\/[^/]+\/[^/]+\/teams(?:\?.*)?$/),
 	];
 
-	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist, readProtection, writeProtection, readBranch, compare, mergeUpstream, listCollaborators, listMembers] = interceptors;
+	const [installations, app, repoInstallation, tokens, installationRepos, graphql, listIssues, createIssue, updateIssue, comment, commits, listGists, createGist, updateGist, readProtection, writeProtection, readBranch, compare, mergeUpstream, listCollaborators, listMembers, readOrg, listOrgTeams, listTeamMembers, listRepoTeams] = interceptors;
 
 	installations.reply(handle(() => {
 		const reply = scenario.installations ?? [];
@@ -458,7 +473,50 @@ export function mockGitHub(scenario, record) {
 	}));
 
 	listCollaborators.reply(handle(({ path }) => paged(path, scenario.collaborators?.[path.split('?')[0].split('/').slice(2, 4).join('/')] ?? [])));
-	listMembers.reply(handle(({ path }) => paged(path, scenario.orgOwners?.[path.split('?')[0].split('/')[2]] ?? [])));
+	listMembers.reply(handle(({ path }) => {
+		const [route, search] = path.split('?');
+		const org = route.split('/')[2];
+		const owners = scenario.orgOwners?.[org] ?? [];
+		return paged(path, new URLSearchParams(search).get('role') === 'admin' ? owners : scenario.orgMembers?.[org] ?? owners);
+	}));
+	readOrg.reply(handle(({ path }) => {
+		const login = path.split('/')[2];
+		const reply = scenario.orgBase?.[login];
+		if (isErrorReply(reply)) {
+			return [reply.status, reply.body ?? { message: 'error' }];
+		}
+		return [200, reply === undefined ? { login } : { login, default_repository_permission: reply }]; // eslint-disable-line camelcase
+	}));
+	listOrgTeams.reply(handle(({ path }) => paged(path, scenario.orgTeams?.[path.split('?')[0].split('/')[2]] ?? [])));
+	listTeamMembers.reply(handle(({ path }) => {
+		const parts = path.split('?')[0].split('/');
+		return paged(path, scenario.teamMembers?.[`${parts[2]}/${parts[4]}`] ?? []);
+	}));
+	listRepoTeams.reply(handle(({ path }) => paged(path, scenario.repoTeams?.[path.split('?')[0].split('/').slice(2, 4).join('/')] ?? [])));
+	// only with `memberPermissions`, so as not to stand in for the commands' own mock of asking for a commenter's permission (see `test/fleet/commands/helpers/preload.mjs`)
+	const { memberPermissions } = scenario;
+	if (memberPermissions) {
+		const readPermission = scope.get(/^\/repos\/[^/]+\/[^/]+\/collaborators\/[^/]+\/permission$/);
+		interceptors.push(readPermission);
+		readPermission.reply(handle(({ path }) => {
+			const parts = path.split('/');
+			const reply = memberPermissions[`${parts[2]}/${parts[3]}/${parts[5]}`] ?? { pull: true };
+			if (isErrorReply(reply)) {
+				return [reply.status, reply.body ?? { message: 'error' }];
+			}
+			return [
+				200,
+				{
+					permission: 'read',
+					user: {
+						login: parts[5],
+						type: 'User',
+						permissions: reply,
+					},
+				},
+			];
+		}));
+	}
 
 	readBranch.reply(handle(({ path }) => {
 		const parts = path.split('/');

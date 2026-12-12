@@ -13,7 +13,7 @@ import {
 	readRepos,
 } from './check.mjs';
 import { expectedChecks } from './checks.mjs';
-import { readOrgOwners } from './owners.mjs';
+import { readOrganizations } from './owners.mjs';
 import { isCategory, plan, putBody } from './settings.mjs';
 
 /** @import { RepoState, appAuth } from '../lib/app.mjs' */
@@ -29,9 +29,9 @@ import { isCategory, plan, putBody } from './settings.mjs';
 export async function protectionCandidates(auth, states, filters) {
 	const covered = states.filter(isCovered);
 	const read = await readRepos(auth, covered);
-	// an organization whose owners can't be read is only in the run's log: its repositories' maintainers are unknown, so what `/fix` never changes there is safe
-	const { owners } = await readOrgOwners(auth, covered);
-	const maintainers = await readAllMaintainers(auth, covered, owners);
+	// an organization whose members and teams can't be read is only in the run's log: its repositories' maintainers are unknown, so what `/fix` never changes there is safe
+	const { organizations } = await readOrganizations(auth, covered);
+	const maintainers = await readAllMaintainers(auth, covered, organizations);
 	const agreed = fleetConsensus(read);
 	return covered.flatMap((state, i) => {
 		const held = heldBy(maintainers[i]);

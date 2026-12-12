@@ -12,9 +12,9 @@ import {
 
 /** @import { Octokit, RepoState, appAuth } from '../lib/app.mjs' */
 /** @import { Category, Change, Consensus, Field, Goal, Settings } from './settings.mjs' */
-/** @import { Owners } from './owners.mjs' */
+/** @import { Organization } from './owners.mjs' */
 /**
- * How many maintainers a repository has (see `readMaintainers`): it has several when that's at least 2; or, when that couldn't be read, why (see `eachRepo`), which is also when its organization's owners couldn't be (see `readAllMaintainers`).
+ * How many maintainers a repository has (see `readMaintainers`): it has several when that's at least 2; or, when that couldn't be read, why (see `eachRepo`), which is also when its organization's members and teams couldn't be (see `readAllMaintainers`).
  * @typedef {{ count: number } | { error: string }} Maintainers
  */
 /**
@@ -119,23 +119,89 @@ export async function readRepos(auth, states) {
 }
 
 /**
- * How many maintainers `owner/name` has: accounts that aren't bots with write access or more (Write, Maintain, or Admin), whether directly, through a team, through its organization's base permissions, or as an owner of it (every collaborator GitHub lists with `affiliation: all`), and its organization's `owners` (see `readOrgOwners` in `./owners.mjs`), which that can leave out, each counted once, whatever its case; but none of `excluded` (see `notMaintainers` in `../lib/config.mjs`). It has several when that's at least 2.
- * What each can do is from its own `permissions`, rather than from asking GitHub for only those with `permission: push`, whose docs don't say whether that includes Maintain and Admin.
- * @type {(octokit: Octokit, repo: { owner: string, name: string }, options?: { owners?: string[], excluded?: string[] }) => Promise<Maintainers>}
+ * Whether `can` (an account's or a team's `permissions` on a repository) is write access or more (Write, Maintain, or Admin): from each, rather than from asking GitHub for only those with `permission: push`, whose docs don't say whether that includes Maintain and Admin.
+ * @type {(can: { push?: boolean, maintain?: boolean, admin?: boolean } | undefined) => boolean}
  */
-export async function readMaintainers(octokit, { owner, name }, { owners = [], excluded = [] } = {}) {
+function canWrite(can) {
+	return !!(can?.push || can?.maintain || can?.admin);
+}
+
+/**
+ * The members of each of `owner/name`'s teams with write access or more to it (see `canWrite`), from `teams` (its organization's, by slug: see `readTeams` in `./owners.mjs`), or `null` when one of those isn't there (eg, a secret team its organization's list didn't show), since then they're unknown.
+ * @type {(octokit: Octokit, repo: { owner: string, name: string }, teams: ReadonlyMap<string, string[]>) => Promise<string[] | null>}
+ */
+async function readTeamMembers(octokit, { owner, name }, teams) {
+	const listed = await octokit.paginate(octokit.rest.repos.listTeams, {
+		owner,
+		repo: name,
+		per_page: 100, // eslint-disable-line camelcase
+	});
+	const writers = listed.filter(({ permissions: can }) => canWrite(can));
+	const known = writers.flatMap(({ slug }) => {
+		const members = teams.get(slug);
+		return members ? [members] : [];
+	});
+	return known.length === writers.length ? known.flat() : null;
+}
+
+/**
+ * Which of `unconfirmed` have write access or more to `owner/name`, asking GitHub about each in turn, whose answer is from every way they can have it, until one doesn't: that shows their organization's base permissions don't give it to its members, so `onBase` is called with `false`, and no more are asked about. When every one asked about does have it, `onBase` is called with `true`: that's taken to mean that its base permissions do give it, rather than that each has it some other way.
+ * @type {(octokit: Octokit, repo: { owner: string, name: string }, unconfirmed: string[], onBase: (write: boolean) => void) => Promise<string[]>}
+ */
+// eslint-disable-next-line max-params
+async function probeMembers(octokit, { owner, name }, unconfirmed, onBase) {
+	/** @type {{ found: string[], below: boolean }} */
+	const none = { found: [], below: false };
+	const { found, below } = await unconfirmed.reduce(
+		async (previous, username) => {
+			const sofar = await previous;
+			if (sofar.below) {
+				return sofar;
+			}
+			const { data } = await octokit.rest.repos.getCollaboratorPermissionLevel({
+				owner,
+				repo: name,
+				username,
+			});
+			return canWrite(data.user?.permissions) ? { found: sofar.found.concat(username), below: false } : { found: sofar.found, below: true };
+		},
+		Promise.resolve(none),
+	);
+	if (unconfirmed.length > 0) {
+		onBase(!below);
+	}
+	return found;
+}
+
+/**
+ * How many maintainers `owner/name` has: accounts that aren't bots with write access or more (see `canWrite`), whether directly, through a team, through its organization's base permissions, or as an owner of it (every collaborator GitHub lists with `affiliation: all`), and, since that can leave out a member of its organization whose membership is private: its organization's `owners`; with `teams` (see `readTeams` in `./owners.mjs`), the members of each of its teams with write access or more to it (see `readTeamMembers`); and each of `unconfirmed` (its organization's members, when its base permissions might give them write access or more) not counted otherwise that does have it (see `probeMembers`, which calls `onBase` with what that shows of its base permissions); each counted once, whatever its case, but none of `excluded` (see `notMaintainers` in `../lib/config.mjs`). It has several when that's at least 2.
+ * @type {(octokit: Octokit, repo: { owner: string, name: string }, options?: { owners?: string[], teams?: ReadonlyMap<string, string[]>, unconfirmed?: string[], excluded?: string[], onBase?: (write: boolean) => void }) => Promise<Maintainers>}
+ */
+export async function readMaintainers(octokit, { owner, name }, {
+	owners = [],
+	teams,
+	unconfirmed = [],
+	excluded = [],
+	onBase = () => undefined,
+} = {}) {
 	const collaborators = await octokit.paginate(octokit.rest.repos.listCollaborators, {
 		owner,
 		repo: name,
 		affiliation: 'all',
 		per_page: 100, // eslint-disable-line camelcase
 	});
+	const teamMembers = teams ? await readTeamMembers(octokit, { owner, name }, teams) : [];
+	if (teamMembers === null) {
+		return { error: 'are unknown: the members of a team with write access or more to it couldn’t be read' };
+	}
 	const excluding = new Set(excluded.map((login) => login.toLowerCase()));
-	const logins = new Set(collaborators
-		.filter(({ type, permissions: can }) => type !== 'Bot' && !!(can?.push || can?.maintain || can?.admin))
+	const known = new Set(collaborators
+		.filter(({ type, permissions: can }) => type !== 'Bot' && canWrite(can))
 		.map(({ login }) => login)
-		.concat(owners)
+		.concat(owners, teamMembers)
 		.map((login) => login.toLowerCase()));
+	const probed = await probeMembers(octokit, { owner, name }, unconfirmed.filter((login) => !known.has(login.toLowerCase()) && !excluding.has(login.toLowerCase())), onBase);
+	const logins = new Set(Array.from(known).concat(probed.map((login) => login.toLowerCase())));
 	return { count: Array.from(logins).filter((login) => !excluding.has(login)).length };
 }
 
@@ -148,14 +214,33 @@ function hasSeveral(maintainers) {
 }
 
 /**
- * For each of `states`, how many maintainers it has (see `Maintainers`), in their order, each read with only the Metadata permission (see `eachRepo`), which listing a repository's collaborators takes: a failure to read one is only that repository's.
- * Its organization's owners are its installation's in `owners` (see `readOrgOwners` in `./owners.mjs`), none when it has none there (as a user's repository doesn't); when they couldn't be read, its maintainers can't be either. Who its account's defaults say isn't a maintainer of their own isn't counted.
- * @type {(auth: Auth, states: RepoState[], owners?: ReadonlyMap<number, Owners>) => Promise<Maintainers[]>}
+ * For each of `states`, how many maintainers it has (see `Maintainers`), in their order, each read with only the Metadata permission, which listing a repository's collaborators, and asking for one's permission there, take, and `permissions`, which listing its teams takes (see `eachRepo`): a failure to read one is only that repository's.
+ * Its organization is its installation's in `organizations` (see `readOrganizations` in `./owners.mjs`); with none there (as a user's repository has none), only its collaborators count; when it couldn't be read, its maintainers can't be either. Its organization's members all count when its base permissions are known to give them write access or more; otherwise each is asked about (see `probeMembers`) until what that shows of its base permissions decides it for the rest of its repositories: none of its members are asked about again, and, when every one asked about had write access or more, they all count.
+ * Who its account's defaults say isn't a maintainer of their own isn't counted.
+ * @type {(auth: Auth, states: RepoState[], organizations?: ReadonlyMap<number, Organization>) => Promise<Maintainers[]>}
  */
-export async function readAllMaintainers(auth, states, owners = new Map()) {
-	return eachRepo(auth, states, { metadata: 'read' }, async (octokit, state) => {
-		const own = owners.get(state.installationId) ?? { logins: [] };
-		return 'error' in own ? { error: own.error } : readMaintainers(octokit, state, { owners: own.logins, excluded: state.config.notMaintainers });
+export async function readAllMaintainers(auth, states, organizations = new Map()) {
+	// what asking about members (see `probeMembers`) showed of each installation's organization's base permissions: whether they give its members write access or more
+	/** @type {Map<number, boolean>} */
+	const shown = new Map();
+	return eachRepo(auth, states, { metadata: 'read', ...permissions }, async (octokit, state) => {
+		const id = state.installationId;
+		const excluded = state.config.notMaintainers;
+		const own = organizations.get(id);
+		if (!own) {
+			return readMaintainers(octokit, state, { excluded });
+		}
+		if ('error' in own) {
+			return { error: own.error };
+		}
+		const base = own.base || shown.get(id);
+		return readMaintainers(octokit, state, {
+			owners: base ? own.owners.concat(own.members) : own.owners,
+			teams: own.teams,
+			unconfirmed: base === undefined ? own.members : [],
+			excluded,
+			onBase: (write) => shown.set(id, write),
+		});
 	});
 }
 

@@ -19,7 +19,7 @@ import {
 	warningsFor,
 } from './check.mjs';
 import { marker } from './marker.mjs';
-import { readOrgOwners } from './owners.mjs';
+import { readOrganizations } from './owners.mjs';
 import { report } from './report.mjs';
 
 /** @import { RepoState } from '../lib/app.mjs' */
@@ -70,11 +70,11 @@ async function main() {
 	const checked = states.filter(isCovered);
 	const read = await readRepos(auth, checked);
 	const {
-		owners,
+		organizations,
 		waiting: membersWaiting,
 		unavailable: membersUnavailable,
-	} = await readOrgOwners(auth, checked);
-	const maintainers = await readAllMaintainers(auth, checked, owners);
+	} = await readOrganizations(auth, checked);
+	const maintainers = await readAllMaintainers(auth, checked, organizations);
 	const agreed = fleetConsensus(read);
 	// a private repository whose account's plan doesn't offer classic protection isn't checked, so it isn't counted either
 	const installed = read.filter((r) => !('unavailable' in r)).length;

@@ -568,6 +568,7 @@ test('fleet/commands: on the branch protection drift report, `/fix` treats an or
 
 	const approved = command(t, line, githubWith({ members: 'read' }));
 	t.deepEqual(replies(approved.requests), [expectedReply(line, [`| \`ljharb/solo\` | changed: ${admins} |`], false)], 'once approved, an owner who’s also its only collaborator is one maintainer, so it’s fixed to the consensus as ever');
-	t.equal(matching(approved.requests, 'GET', /^\/orgs\/ljharb\/members/).length, 1, 'reading its owners once');
+	t.equal(matching(approved.requests, 'GET', /^\/orgs\/ljharb\/members\?role=admin/).length, 1, 'reading its owners once');
+	t.equal(matching(approved.requests, 'GET', /^\/orgs\/ljharb\/members\?per_page/).length, 1, 'and its members');
 	t.end();
 });

@@ -20,7 +20,7 @@ import { marker } from './marker.mjs';
 import { fields, guarded, minimum } from './settings.mjs';
 
 /** @import { Maintainers, Result, Warned } from './check.mjs' */
-/** @import { OrgOwners } from './owners.mjs' */
+/** @import { Organizations } from './owners.mjs' */
 /** @import { Category, Change, Consensus, Pins, Tally, Value } from './settings.mjs' */
 /** @import { Failure } from '../lib/app.mjs' */
 /** @import { Unit } from '../lib/markdown.mjs' */
@@ -30,10 +30,10 @@ import { fields, guarded, minimum } from './settings.mjs';
  * @typedef {{ repository: string, maintainers: Maintainers }} MaintainerCount
  */
 /**
- * How many repositories were checked, the fleet's consensus they were checked against, what each account whose defaults pin anything (that applies to its public repositories) pins, the public repositories with warnings (`warned`; see `warningsFor` in `./check.mjs`), and how many private ones have any (`privateWarned`), and how many maintainers each public repository checked has (`maintainerCounts`), and how many private ones' were counted too (`privateMaintainers`), and the organizations whose owners can't be read without the Members (read) permission (`members`; see `OrgOwners` in `./owners.mjs`), none when not given.
+ * How many repositories were checked, the fleet's consensus they were checked against, what each account whose defaults pin anything (that applies to its public repositories) pins, the public repositories with warnings (`warned`; see `warningsFor` in `./check.mjs`), and how many private ones have any (`privateWarned`), and how many maintainers each public repository checked has (`maintainerCounts`), and how many private ones' were counted too (`privateMaintainers`), and the organizations whose members and teams can't be read without the Members (read) permission (`members`; see `Organizations` in `./owners.mjs`), none when not given.
  * @typedef {{ installed: number, consensus: Consensus, pinned: { owner: string, pins: Pins }[], warned?: Warned[], privateWarned?: number, maintainerCounts?: MaintainerCount[], privateMaintainers?: number, members?: Members }} Checked
  */
-/** @typedef {Pick<OrgOwners, 'waiting' | 'unavailable'>} Members */
+/** @typedef {Pick<Organizations, 'waiting' | 'unavailable'>} Members */
 /** @typedef {{ owner: string, results: Result[] }} Account */
 
 /** @type {(value: Value | undefined) => string} */
@@ -127,7 +127,7 @@ function maintainerLines(counts, privateCount) {
 		'',
 		'### Maintainers',
 		'',
-		`How many maintainers (as defined above, with the consensus) each public repository checked has, from its collaborators, and its organization’s owners, other than those its account’s defaults list in \`protection.notMaintainers\`, so that it can be checked against who really does: only how many, never who. One whose organization’s owners couldn’t be read says so, and why, instead. One whose collaborators couldn’t be read says why instead.${privateCount > 0 ? ` ${privateCount} private ${privateCount === 1 ? 'repository was' : 'repositories were'} checked too, so not listed.` : ''}`,
+		`How many maintainers (as defined above, with the consensus) each public repository checked has, from its collaborators, and, for an organization’s, its owners, the members of its teams with write access or more to it, and its other members with write access or more to it (all of them, when its base permissions give them that), other than those its account’s defaults list in \`protection.notMaintainers\`, so that it can be checked against who really does: only how many, never who. One whose organization’s members or teams couldn’t be read says so, and why, instead. One whose collaborators, teams, or a member’s permission there couldn’t be read says why instead.${privateCount > 0 ? ` ${privateCount} private ${privateCount === 1 ? 'repository was' : 'repositories were'} checked too, so not listed.` : ''}`,
 		byAccount(counts).flatMap(({ owner, results }) => noUnits.concat('', collapsedTable(owner, '<tr><th>Repository</th><th>Maintainers</th></tr>', results.map(maintainerRow)))),
 	);
 }
@@ -142,7 +142,7 @@ const severalText = [
 	'and the opposite is only a warning, which no `/fix` filter selects:',
 	`\`/fix\` never changes ${guardedFields} on a branch there that’s protected, and protecting one that isn’t sets ${safeValues},`,
 	'unless its account’s defaults pin them, which are then checked and fixed as any other pinned setting is.',
-	`A repository whose maintainers couldn’t be read (including one whose organization’s owners can’t be read without the Members (read) permission) is treated the same way, and, when its branch is protected, has a warning saying so, since ${guardedFields} aren’t checked there.`,
+	`A repository whose maintainers couldn’t be read (including one whose organization’s members and teams can’t be read without the Members (read) permission) is treated the same way, and, when its branch is protected, has a warning saying so, since ${guardedFields} aren’t checked there.`,
 ].join(' ');
 
 /** @type {(whose: string) => string} */
@@ -151,7 +151,7 @@ function unknownText(whose) {
 }
 
 /**
- * What the full report, and, with `listed`, the summary, say about the organizations whose owners can't be read without the Members (read) permission (see `Members`), as `problems` in `../lib/report.mjs` says about the accounts waiting on permission approval; without `listed`, only how many, so that its size doesn't depend on how many there are.
+ * What the full report, and, with `listed`, the summary, say about the organizations whose members and teams can't be read without the Members (read) permission (see `Members`), as `problems` in `../lib/report.mjs` says about the accounts waiting on permission approval; without `listed`, only how many, so that its size doesn't depend on how many there are.
  * @type {(members: Members, listed: boolean, fullReport: string) => string[]}
  */
 function membersLines({ waiting, unavailable }, listed, fullReport) {
@@ -160,13 +160,13 @@ function membersLines({ waiting, unavailable }, listed, fullReport) {
 		return [];
 	}
 	if (!listed) {
-		return ['', `⏳ ${count} ${count === 1 ? 'organization’s' : 'organizations’'} owners can’t be read without the Members (read) permission, so ${unknownText('their')}; ${fullReport} lists them.`];
+		return ['', `⏳ ${count} ${count === 1 ? 'organization’s' : 'organizations’'} members and teams can’t be read without the Members (read) permission, so ${unknownText('their')}; ${fullReport} lists them.`];
 	}
 	/** @type {string[]} */
 	const lines = [];
 	return lines.concat(
-		waiting.length > 0 ? ['', `⏳ Waiting on the Members (read) permission: ${waiting.map(code).join(', ')}. Until each of these organizations approves it (in its settings, under “Applications”, or from GitHub’s email about it), its owners can’t be read, so ${unknownText('its')}.`] : [],
-		unavailable.length > 0 ? ['', `⚠️ The App itself doesn’t have the Members (read) permission, so the owners of ${unavailable.map(code).join(', ')} can’t be read, and ${unknownText(unavailable.length === 1 ? 'its' : 'their')}. Give it to the App in its settings; each organization then has to approve it.`] : [],
+		waiting.length > 0 ? ['', `⏳ Waiting on the Members (read) permission: ${waiting.map(code).join(', ')}. Until each of these organizations approves it (in its settings, under “Applications”, or from GitHub’s email about it), its members and teams can’t be read, so ${unknownText('its')}.`] : [],
+		unavailable.length > 0 ? ['', `⚠️ The App itself doesn’t have the Members (read) permission, so the members and teams of ${unavailable.map(code).join(', ')} can’t be read, and ${unknownText(unavailable.length === 1 ? 'its' : 'their')}. Give it to the App in its settings; each organization then has to approve it.`] : [],
 	);
 }
 
