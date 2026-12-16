@@ -93,7 +93,7 @@ const github = {
 		'ljharb/a': protection(),
 		'ljharb/b': protection(),
 		'ljharb/c': protection(),
-		'ljharb/drifted': protection({ admins: false, linear: false, checks: standardChecks.slice(0, -1).concat('mine') }),
+		'ljharb/drifted': protection({ admins: false, linear: false, checks: standardChecks.filter((c) => c !== 'tests / pack').concat('mine') }),
 		'ljharb/failing': { status: 403, body: { message: 'Resource not accessible by integration' } },
 		'ljharb/secret': protection({ admins: false }),
 		'ljharb/optout': null,

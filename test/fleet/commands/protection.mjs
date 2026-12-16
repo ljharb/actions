@@ -44,7 +44,7 @@ function repo({ isPrivate = false, config } = {}) {
 	};
 }
 
-const drifted = protection({ admins: false, checks: standardChecks.slice(0, -1).concat('mine') });
+const drifted = protection({ admins: false, checks: standardChecks.filter((c) => c !== 'tests / pack').concat('mine') });
 
 /** @type {Record<string, { protection: unknown, isPrivate?: boolean, config?: string }>} */
 const fleet = {
@@ -53,7 +53,7 @@ const fleet = {
 	c: { protection: protection() },
 	drifted: { protection: drifted },
 	bare: { protection: null },
-	checksonly: { protection: protection({ checks: standardChecks.slice(1) }) },
+	checksonly: { protection: protection({ checks: standardChecks.filter((c) => c !== 'tests / pretest') }) },
 	secret: { protection: null, isPrivate: true },
 	optout: { protection: null, config: '{ "protection": false }' },
 };
@@ -151,7 +151,7 @@ test('fleet/commands: `/dry-run fix` on the branch protection drift report says 
 
 test('fleet/commands: `/fix` on the branch protection drift report changes each repository’s protection from what it is just before, keeping what isn’t fixed', (t) => {
 	const line = '/fix ljharb/drifted ljharb/secret settings checks';
-	const racing = protection({ admins: false, checks: standardChecks.slice(0, -1).concat('mine', 'newer') });
+	const racing = protection({ admins: false, checks: standardChecks.filter((c) => c !== 'tests / pack').concat('mine', 'newer') });
 	const { status, requests } = command(t, line, githubFor({
 		...fleet,
 		drifted: { protection: [drifted, racing] },
@@ -167,7 +167,7 @@ test('fleet/commands: `/fix` on the branch protection drift report changes each 
 	t.deepEqual(put?.body.required_status_checks, { // eslint-disable-line camelcase
 		strict: false,
 		checks: kept.concat(
-			standardChecks.slice(0, -1).concat('mine', 'newer').map((context) => ({ context, app_id: 15368 })), // eslint-disable-line camelcase
+			standardChecks.filter((c) => c !== 'tests / pack').concat('mine', 'newer').map((context) => ({ context, app_id: 15368 })), // eslint-disable-line camelcase
 			{ context: 'tests / pack' },
 		),
 	}, 'keeping the checks it had just before (even one added since the report read it), each from its app, and adding the missing one');

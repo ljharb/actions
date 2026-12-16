@@ -77,6 +77,14 @@ test('checksByTemplate: matches the templates, and this repo’s reusable workfl
 					{ name: 'node {{label}}', skippedBy: null, skipped: false },
 				],
 			},
+			{
+				template: 'rebase.yml',
+				checks: [{ name: '_ / Automatic Rebase', skippedBy: null, skipped: false }],
+			},
+			{
+				template: 'require-allow-edits.yml',
+				checks: [{ name: 'Require “Allow Edits”', skippedBy: null, skipped: false }],
+			},
 		],
 		'named as the reusable workflows name their jobs (or by their ids), and as the templates name theirs',
 	);
@@ -91,12 +99,13 @@ test('checksByTemplate: matches the templates, and this repo’s reusable workfl
 const notRequired = {
 	'node-pretest.yml': { tests: 'calls `pretest.yml`, whose jobs are the checks' },
 	'node.yml': { tests: 'calls `node.yml`, whose jobs are the checks' },
-	'rebase.yml': { _: 'runs on `pull_request_target`' },
-	'require-allow-edits.yml': { _: 'runs on `pull_request_target`' },
+	'rebase.yml': { _: 'calls `rebase.yml`, whose job is the check' },
+	'require-allow-edits.yml': {},
 	'.github/workflows/pretest.yml': {
 		'determine-node-version': 'only sets up the others, which fail without it',
 		scripts: 'only sets up the others, which fail without it',
 	},
+	'.github/workflows/rebase.yml': {},
 	'.github/workflows/node.yml': {
 		build: 'only sets up the others, which fail without it',
 		matrix: 'only sets up the others, which fail without it',
@@ -117,15 +126,15 @@ test('checksByTemplate: has every job of the templates, and of the reusable work
 			`${name}: every job of its own is required, or deliberately not`,
 		);
 		const on = parsed?.doc.toJS().on;
-		if (required.length === 0) {
-			t.deepEqual(on, ['pull_request_target'], `${name}: requires nothing, since it runs only on \`pull_request_target\``);
-		} else {
-			t.ok(Array.isArray(on) && on.includes('pull_request'), `${name}: runs on \`pull_request\`, so its checks are on a PR’s head commit`);
-		}
+		t.ok(required.length > 0, `${name}: requires a check`);
+		t.ok(
+			Array.isArray(on) && (on.includes('pull_request') || on.includes('pull_request_target')),
+			`${name}: runs on \`pull_request\` or \`pull_request_target\`, so its checks are on a PR’s head commit`,
+		);
 	});
 
 	const called = new Set(Object.values(checksByTemplate).flatMap((required) => required.flatMap((entry) => ('uses' in entry ? [entry.uses] : []))));
-	t.deepEqual(Array.from(called).sort(), ['node.yml', 'pretest.yml'], 'the reusable workflows the templates call');
+	t.deepEqual(Array.from(called).sort(), ['node.yml', 'pretest.yml', 'rebase.yml'], 'the reusable workflows the templates call');
 	called.forEach((file) => {
 		const listed = Object.values(checksByTemplate).flatMap((required) => required.flatMap((entry) => ('uses' in entry && entry.uses === file ? [entry.called] : [])));
 		t.deepEqual(
@@ -180,7 +189,8 @@ test('checksIn', (t) => {
 		['tests / node tests'],
 		'nor of one that calls a reusable workflow where the template’s doesn’t',
 	);
-	t.deepEqual(checksIn('rebase.yml', template('rebase.yml')), [], 'none of `rebase.yml`’s');
+	t.deepEqual(checksIn('rebase.yml', template('rebase.yml')).map((c) => c.name), ['_ / Automatic Rebase'], '`rebase.yml`’s, as the job it calls names it');
+	t.deepEqual(checksIn('require-allow-edits.yml', template('require-allow-edits.yml')).map((c) => c.name), ['Require “Allow Edits”'], '`require-allow-edits.yml`’s, by its own job’s name');
 
 	t.end();
 });
@@ -202,6 +212,7 @@ test('expectedChecks', (t) => {
 		'tests / node tests',
 		'node >= 10',
 		'node >= 20',
+		'_ / Automatic Rebase',
 	], 'the checks of each template’s file it has, but a skipped one, each once; none of a file with no template, nor one that couldn’t be read');
 	t.deepEqual(
 		expectedChecks({ config: { workflows: { 'node-tens.yml': false, 'node-pretest.yml': true }, readme: true }, workflows }),
@@ -212,6 +223,7 @@ test('expectedChecks', (t) => {
 			'tests / pack',
 			'tests / node tests',
 			'node >= 20',
+			'_ / Automatic Rebase',
 		],
 		'none of a file the config ignores',
 	);

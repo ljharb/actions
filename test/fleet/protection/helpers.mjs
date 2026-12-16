@@ -1,10 +1,12 @@
 // the checks the standard workflows (see `standardWorkflows` in `../drift/helpers/states.mjs`) require
 export const standardChecks = [
+	'_ / Automatic Rebase',
 	'tests / pretest',
 	'tests / posttest',
 	'tests / engines',
 	'tests / prepublish',
 	'tests / pack',
+	'Require “Allow Edits”',
 ];
 
 /**
