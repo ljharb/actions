@@ -17,12 +17,12 @@ const noneFetched = 'NOCK_PENDING=["GET https://raw.githubusercontent.com:443/lj
 
 const eventPayload = { action: 'opened', number: 42 };
 
-/** @type {(inputs: Record<string, string>, mode?: string) => RunResult} */
-function run(inputs, mode = 'ok') {
+/** @type {(inputs: Record<string, string>, mode?: string, nvmOnly?: string) => RunResult} */
+function run(inputs, mode = 'ok', nvmOnly = '') {
 	return runAction(script, {
 		inputs,
 		imports: [nockSetup],
-		env: { NODE_MATRIX_NOCK: mode },
+		env: { NODE_MATRIX_NOCK: mode, NVM_ONLY: nvmOnly },
 		eventPayload,
 	});
 }
@@ -240,6 +240,158 @@ test('node/matrix: `requireds` and `optionals`', (t) => {
 		st.ok(result.stderr.includes('Error fetching and parsing JSON from `https://raw.githubusercontent.com/ljharb/actions/nodejs/index.json`'), 'logs which URL failed');
 		st.ok(result.stdout.includes('::error::'), 'reports a failure');
 		st.deepEqual(result.outputs, {}, 'sets no outputs');
+		st.end();
+	});
+
+	t.end();
+});
+
+test('node/matrix: `NVM_ONLY`', (t) => {
+	t.test('invalid values', (st) => {
+		[
+			'beta',
+			',alpha',
+			'alpha,',
+			'alpha,,lts',
+			'alpha, lts',
+			'ALPHA',
+		].forEach((value) => {
+			assertFailure(st, run({ preset: '>= 20' }, 'alpha', value), `Invalid \`$NVM_ONLY\` value "${value}": it must be a comma-separated list of any of: alpha, lts, non-lts, iojs`);
+		});
+		st.end();
+	});
+
+	t.test('unset or empty: every category but `alpha`', (st) => {
+		st.deepEqual(parsedOutputs(st, run({ preset: '>= 20', type: 'minors', versionsAsRoot: 'true' }, 'alpha')), {
+			requireds: ['26.1', '24.1', '22.4'],
+			optionals: ['26.0', '24.0'],
+		}, 'no Alphas, even though the range includes them with `includePrerelease`');
+		st.end();
+	});
+
+	t.test('`alpha`, minors', (st) => {
+		const result = run({ preset: '*', type: 'minors', versionsAsRoot: 'true' }, 'alpha', 'alpha');
+		st.deepEqual(parsedOutputs(st, result), {
+			requireds: ['27.0.0-alpha.1.0'],
+			optionals: ['27.0.0-alpha.0.10', '27.0.0-alpha.0.3', '27.0.0-alpha.0.1', '27.0.0-alpha.0.0'],
+		}, 'one entry per Alpha minor, sorted numerically: the latest required, the rest optional');
+		st.ok(result.stderr.includes(allFetched), 'fetches both version indexes');
+		st.end();
+	});
+
+	t.test('`alpha`, minors, `requireds` only', (st) => {
+		st.deepEqual(parsedOutputs(st, run({ requireds: '>= 27.0.0-alpha.0.1.0', type: 'minors', versionsAsRoot: 'true' }, 'alpha', 'alpha')), {
+			requireds: ['27.0.0-alpha.1.0', '27.0.0-alpha.0.10', '27.0.0-alpha.0.3', '27.0.0-alpha.0.1'],
+			optionals: [],
+		}, 'every Alpha minor in range is required');
+		st.end();
+	});
+
+	t.test('`alpha`, minors, `fullSemver`', (st) => {
+		st.deepEqual(parsedOutputs(st, run({
+			preset: '>= 20',
+			type: 'minors',
+			fullSemver: 'true',
+			versionsAsRoot: 'true',
+		}, 'alpha', 'alpha')), {
+			requireds: ['27.0.0-alpha.1.0.0'],
+			optionals: ['27.0.0-alpha.0.10.0', '27.0.0-alpha.0.3.0', '27.0.0-alpha.0.1.0', '27.0.0-alpha.0.0.0'],
+		}, 'each Alpha minor as a full Alpha version');
+		st.end();
+	});
+
+	t.test('`alpha`, minors, `notable`', (st) => {
+		st.deepEqual(parsedOutputs(st, run({
+			preset: '*',
+			type: 'minors',
+			notable: '27.0.0-alpha.0.3.0',
+			versionsAsRoot: 'true',
+		}, 'alpha', 'alpha')), {
+			requireds: ['27.0.0-alpha.1.0', '27.0.0-alpha.0.3'],
+			optionals: ['27.0.0-alpha.0.10', '27.0.0-alpha.0.1', '27.0.0-alpha.0.0'],
+		}, 'a notable Alpha minor is required');
+		st.end();
+	});
+
+	t.test('`alpha`, majors', (st) => {
+		st.deepEqual(parsedOutputs(st, run({ preset: '*', type: 'majors', versionsAsRoot: 'true' }, 'alpha', 'alpha')), {
+			requireds: ['27'],
+			optionals: [],
+		}, 'the node major of the Alphas');
+		st.end();
+	});
+
+	t.test('`alpha`, majors, `fullSemver`', (st) => {
+		st.deepEqual(parsedOutputs(st, run({
+			preset: '*',
+			type: 'majors',
+			fullSemver: 'true',
+			versionsAsRoot: 'true',
+		}, 'alpha', 'alpha')), {
+			requireds: ['27.0.0-alpha.0.0.0'],
+			optionals: [],
+		}, 'a major with only Alphas, as its earliest Alpha minor, since it has no `27.0.0`');
+		st.deepEqual(parsedOutputs(st, run({
+			preset: '>= 26',
+			type: 'majors',
+			fullSemver: 'true',
+			versionsAsRoot: 'true',
+		}, 'alpha', 'non-lts')), {
+			requireds: ['26.0.0'],
+			optionals: [],
+		}, 'a major with releases, as before');
+		st.end();
+	});
+
+	t.test('repeated categories', (st) => {
+		st.deepEqual(parsedOutputs(st, run({ preset: '*', type: 'majors', versionsAsRoot: 'true' }, 'alpha', 'alpha,alpha')), {
+			requireds: ['27'],
+			optionals: [],
+		}, 'like `nvm`, a repeated category is the same as one');
+		st.end();
+	});
+
+	t.test('`alpha`, a range that excludes the Alphas’ release', (st) => {
+		st.deepEqual(parsedOutputs(st, run({ preset: '< 27', type: 'minors', versionsAsRoot: 'true' }, 'alpha', 'alpha')), {
+			requireds: [],
+			optionals: [],
+		}, 'an Alpha of 27 does not satisfy `< 27`');
+		st.end();
+	});
+
+	t.test('`alpha,non-lts`', (st) => {
+		st.deepEqual(parsedOutputs(st, run({ preset: '>= 26', type: 'minors', versionsAsRoot: 'true' }, 'alpha', 'alpha,non-lts')), {
+			requireds: ['27.0.0-alpha.1.0', '26.1'],
+			optionals: ['27.0.0-alpha.0.10', '27.0.0-alpha.0.3', '27.0.0-alpha.0.1', '27.0.0-alpha.0.0', '26.0'],
+		}, 'Alphas and non-LTS versions');
+		st.end();
+	});
+
+	t.test('`lts`', (st) => {
+		st.deepEqual(parsedOutputs(st, run({ preset: '*', type: 'minors', versionsAsRoot: 'true' }, 'alpha', 'lts')), {
+			requireds: ['24.1', '22.4'],
+			optionals: [],
+		}, 'only LTS versions');
+		st.end();
+	});
+
+	t.test('`iojs`', (st) => {
+		st.deepEqual(parsedOutputs(st, run({ preset: '*', type: 'majors', versionsAsRoot: 'true' }, 'alpha', 'iojs')), {
+			requireds: ['3', '2', '1'],
+			optionals: [],
+		}, 'only io.js versions');
+		st.end();
+	});
+
+	t.test('`0.x` preset', (st) => {
+		st.deepEqual(parsedOutputs(st, run({ preset: '0.x', versionsAsRoot: 'true' }, 'alpha', 'non-lts')), {
+			requireds: ['0.12', '0.10', '0.8'],
+			optionals: ['0.11', '0.9'],
+		}, 'with `non-lts`, the 0.x versions');
+		st.deepEqual(parsedOutputs(st, run({ preset: '0.x', versionsAsRoot: 'true' }, 'alpha', 'alpha,lts,iojs')), {
+			requireds: [],
+			optionals: [],
+		}, 'without `non-lts`, nothing');
 		st.end();
 	});
 

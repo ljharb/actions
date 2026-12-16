@@ -1,5 +1,5 @@
 name: 'node matrix'
-description: 'Output a JSON matrix of node versions to run in CI'
+description: 'Output a JSON matrix of node versions to run in CI, from the version categories `nvm` selects from: those in `NVM_ONLY`, like `alpha`, or else every category but `alpha`'
 author: ljharb
 inputs:
   version_key:

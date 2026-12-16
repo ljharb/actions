@@ -4,6 +4,7 @@ import semver from 'semver';
 
 import {
 	addNotable,
+	getOnly,
 	getPreset,
 	getReqOpts,
 	presets,
@@ -78,6 +79,9 @@ async function main() {
 		return;
 	}
 
+	// the version categories `nvm` will select from; throws if `NVM_ONLY` is invalid, before any versions are fetched
+	const only = getOnly();
+
 	if (preset && !presets.includes(preset) && !semver.validRange(preset)) {
 		throw new TypeError(`\`preset\`, if provided, must be a valid semver range, or one of: \`${presets.join(', ')}\` (got \`${preset}\``);
 	}
@@ -90,10 +94,14 @@ async function main() {
 		optionals: opts,
 	} = await addNotable(
 		await (preset
-			? getPreset(preset, type, fullSemver)
-			: getReqOpts(requireds, optionals, type, true, fullSemver)
+			? getPreset(preset, type, fullSemver, only)
+			: getReqOpts(requireds, optionals, type, true, fullSemver, only)
 		),
-		{ notable, type },
+		{
+			notable,
+			type,
+			only,
+		},
 	);
 
 	setOutput({

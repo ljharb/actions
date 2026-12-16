@@ -10,6 +10,9 @@ import {
 	allVersions,
 	getReqOpts,
 	addNotable,
+	categories,
+	defaultOnly,
+	getOnly,
 	getPreset,
 	presets,
 } from '../../../node/matrix/versions.mjs';
@@ -417,5 +420,88 @@ test('getPreset', async (t) => {
 		await getPreset('^24', 'minors', false),
 		{ requireds: ['24.1'], optionals: ['24.0'] },
 		'a range preset, minors',
+	);
+});
+
+test('categories', (t) => {
+	t.deepEqual(categories, ['alpha', 'lts', 'non-lts', 'iojs'], 'exports `nvm`’s version categories');
+	t.end();
+});
+
+test('getOnly', (t) => {
+	t.deepEqual(getOnly(''), ['lts', 'non-lts', 'iojs'], 'empty: every category but `alpha`');
+	t.deepEqual(getOnly('alpha'), ['alpha'], 'one category');
+	t.deepEqual(getOnly('iojs,alpha'), ['iojs', 'alpha'], 'several categories, in any order');
+	t.deepEqual(getOnly('alpha,lts,alpha'), ['alpha', 'lts'], 'like `nvm`, ignores repeated categories');
+	t.equal(getOnly(''), defaultOnly, 'the default is `defaultOnly`');
+
+	const { NVM_ONLY } = process.env;
+	t.teardown(() => {
+		if (typeof NVM_ONLY === 'string') {
+			process.env.NVM_ONLY = NVM_ONLY;
+		} else {
+			delete process.env.NVM_ONLY;
+		}
+	});
+	delete process.env.NVM_ONLY;
+	t.deepEqual(getOnly(), ['lts', 'non-lts', 'iojs'], 'defaults to the environment’s `NVM_ONLY`, when it is unset');
+	process.env.NVM_ONLY = 'lts,alpha';
+	t.deepEqual(getOnly(), ['lts', 'alpha'], 'defaults to the environment’s `NVM_ONLY`');
+
+	[
+		'beta',
+		',alpha',
+		'alpha,',
+		'alpha,,lts',
+		'alpha, lts',
+	].forEach((value) => {
+		t.throws(
+			() => getOnly(value),
+			new TypeError(`Invalid \`$NVM_ONLY\` value "${value}": it must be a comma-separated list of any of: alpha, lts, non-lts, iojs`),
+			`\`${value}\` is invalid`,
+		);
+	});
+
+	t.end();
+});
+
+test('the categories to select from', async (t) => {
+	blockNetwork(t);
+	await prime();
+
+	const { NVM_ONLY } = process.env;
+	t.teardown(() => {
+		if (typeof NVM_ONLY === 'string') {
+			process.env.NVM_ONLY = NVM_ONLY;
+		} else {
+			delete process.env.NVM_ONLY;
+		}
+	});
+	process.env.NVM_ONLY = 'iojs';
+
+	t.deepEqual(
+		await getPreset('>= 20', 'majors', false),
+		{ requireds: ['24', '23', '22', '20'], optionals: [] },
+		'by default, every category but `alpha`, regardless of the environment’s `NVM_ONLY`',
+	);
+	t.deepEqual(
+		await getPreset('*', 'majors', false, ['iojs']),
+		{ requireds: ['3', '2', '1'], optionals: [] },
+		'`getPreset`: only the given categories',
+	);
+	t.deepEqual(
+		await getReqOpts('*', '', 'majors', false, false, ['lts']),
+		{ requireds: [], optionals: [] },
+		'`getReqOpts`: only the given categories',
+	);
+	t.deepEqual(
+		await getPreset('0.x', '', false, ['alpha', 'lts', 'iojs']),
+		{ requireds: [], optionals: [] },
+		'`0.x` preset: nothing, without `non-lts`',
+	);
+	t.deepEqual(
+		await addNotable({ requireds: [], optionals: [] }, { type: 'majors', notable: '*', only: ['iojs'] }),
+		{ requireds: ['3', '2', '1'], optionals: [] },
+		'`addNotable`: only the given categories',
 	);
 });

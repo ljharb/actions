@@ -16,7 +16,7 @@ if (mode) {
 		scope.get('/ljharb/actions/nodejs/index.json').reply(500, 'nope');
 		scope.get('/ljharb/actions/iojs/index.json').optionally().reply(500, 'nope');
 	} else {
-		scope.get('/ljharb/actions/nodejs/index.json').reply(200, fixture('nodejs'));
+		scope.get('/ljharb/actions/nodejs/index.json').reply(200, fixture(mode === 'alpha' ? 'nodejs-alpha' : 'nodejs'));
 		scope.get('/ljharb/actions/iojs/index.json').reply(200, fixture('iojs'));
 	}
 
