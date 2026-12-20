@@ -3,10 +3,10 @@ import { setTimeout as delay } from 'timers/promises';
 
 const url = 'https://github.com/nvm-sh/nvm/releases/latest';
 
-/** @type {() => Promise<string>} */
-function requestLatest() {
+/** @type {(timeout: number) => Promise<string>} */
+function requestLatest(timeout) {
 	return new Promise((resolve, reject) => {
-		https.get(url, (res) => {
+		const req = https.get(url, { timeout }, (res) => {
 			res.resume();
 			const { location } = res.headers;
 			if (res.statusCode === 302 && typeof location === 'string') {
@@ -14,26 +14,39 @@ function requestLatest() {
 			} else {
 				reject(new Error(`expected a redirect from ${url}; got status ${res.statusCode}`));
 			}
-		}).on('error', reject);
+		});
+		req.on('timeout', () => {
+			reject(new Error(`no response from ${url} within ${timeout}ms`));
+			req.destroy();
+		});
+		req.on('error', reject);
 	});
 }
 
-/** @type {(attempt: number, retries: number, backoff: number) => Promise<string>} */
-async function requestWithRetries(attempt, retries, backoff) {
+/** @type {(attempt: number, options: { retries: number, backoff: number, timeout: number }) => Promise<string>} */
+async function requestWithRetries(attempt, options) {
 	try {
-		return await requestLatest();
+		return await requestLatest(options.timeout);
 	} catch (e) {
-		if (attempt >= retries) {
+		if (attempt >= options.retries) {
 			throw e;
 		}
-		const ms = backoff * (2 ** attempt);
+		const ms = options.backoff * (2 ** attempt);
 		console.warn(`retrying in ${ms}ms after: ${e}`);
 		await delay(ms);
-		return requestWithRetries(attempt + 1, retries, backoff);
+		return requestWithRetries(attempt + 1, options);
 	}
 }
 
-/** @type {(options?: { retries?: number, backoff?: number }) => Promise<string>} */
-export default async function getLatestNVM({ retries = 5, backoff = 1e3 } = {}) {
-	return requestWithRetries(0, retries, backoff);
+/** @type {(options?: { retries?: number, backoff?: number, timeout?: number }) => Promise<string>} */
+export default async function getLatestNVM({
+	retries = 5,
+	backoff = 1e3,
+	timeout = 30e3,
+} = {}) {
+	return requestWithRetries(0, {
+		retries,
+		backoff,
+		timeout,
+	});
 }

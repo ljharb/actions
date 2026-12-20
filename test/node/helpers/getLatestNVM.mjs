@@ -46,6 +46,35 @@ test('getLatestNVM', async (t) => {
 		st.match(error && error.message, /^socket hang up$/, 'rejects with the request error');
 	});
 
+	t.test('a stalled request times out, and rejects', async (st) => {
+		nock('https://github.com')
+			.get('/nvm-sh/nvm/releases/latest')
+			.delay(500)
+			.reply(302, '', { location: 'https://github.com/nvm-sh/nvm/releases/tag/v0.40.3' });
+
+		const error = await getLatestNVM({ retries: 0, timeout: 10 }).then(() => null, (e) => e);
+		st.ok(error instanceof Error, 'rejects with an Error');
+		st.match(error && error.message, /^no response from https:\/\/github\.com\/nvm-sh\/nvm\/releases\/latest within 10ms$/, 'the message names the URL and the timeout');
+	});
+
+	t.test('a timed-out request is retried', async (st) => {
+		const warnings = st.capture(console, 'warn');
+		const scope = nock('https://github.com')
+			.get('/nvm-sh/nvm/releases/latest')
+			.delay(500)
+			.reply(302, '', { location: 'https://github.com/nvm-sh/nvm/releases/tag/v0.40.2' })
+			.get('/nvm-sh/nvm/releases/latest')
+			.reply(302, '', { location: 'https://github.com/nvm-sh/nvm/releases/tag/v0.40.3' });
+
+		st.equal(await getLatestNVM({ backoff: 1, retries: 1, timeout: 10 }), 'v0.40.3', 'resolves once a request succeeds');
+		st.ok(scope.isDone(), 'every attempt is made');
+		st.deepEqual(
+			warnings().map(({ args }) => args),
+			[['retrying in 1ms after: Error: no response from https://github.com/nvm-sh/nvm/releases/latest within 10ms']],
+			'the timeout is logged',
+		);
+	});
+
 	t.test('retries failures, with backoff', async (st) => {
 		const warnings = st.capture(console, 'warn');
 		const scope = nock('https://github.com')
