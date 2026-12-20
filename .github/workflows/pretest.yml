@@ -13,6 +13,11 @@ on:
         default: false
         required: false
         type: boolean
+      submodules:
+        description: '`actions/checkout`’s `submodules` for the `pretest`, `posttest`, `engines`, and `prepublish` checks: "false", "true", or "recursive"'
+        default: 'false'
+        required: false
+        type: string
 
 permissions:  # added using https://github.com/step-security/secure-repo
   contents: read
@@ -103,6 +108,7 @@ jobs:
         with:
           persist-credentials: false
           show-progress: false
+          submodules: ${{ inputs.submodules }}
       - uses: ljharb/actions/node/install@main
         name: 'nvm install ${{ needs.determine-node-version.outputs.node-version }} && npm install'
         with:

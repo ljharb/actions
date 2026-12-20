@@ -48,7 +48,7 @@ function passed(job, file, inputs) {
 }
 
 test('declaredInputs', (t) => {
-	t.deepEqual([...declaredInputs('pretest.yml')], ['skip-engines', 'skip-pack'], 'the inputs `pretest.yml` declares');
+	t.deepEqual([...declaredInputs('pretest.yml')], ['skip-engines', 'skip-pack', 'submodules'], 'the inputs `pretest.yml` declares');
 	t.deepEqual([...declaredInputs('node.yml')], [
 		'range',
 		'notable',
