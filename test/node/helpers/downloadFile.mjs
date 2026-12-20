@@ -53,14 +53,86 @@ test('downloadFile', async (t) => {
 		st.equal(fs.readFileSync(dest, 'utf8'), '', 'dest is empty');
 	});
 
-	t.test('does not check the status code', async (st) => {
+	t.test('a non-200 response rejects, and writes nothing', async (st) => {
 		const dest = path.join(dir, 'missing.txt');
 		nock('https://files.example.test')
 			.get('/missing')
 			.reply(404, 'Not Found');
 
-		await downloadFile('https://files.example.test/missing', dest);
+		const error = await downloadFile('https://files.example.test/missing', dest, { retries: 0 }).then(() => null, (e) => e);
 
-		st.equal(fs.readFileSync(dest, 'utf8'), 'Not Found', 'the error body is written to dest');
+		st.ok(error instanceof Error, 'rejects with an Error');
+		st.match(error && error.message, /^expected a 200 from https:\/\/files\.example\.test\/missing; got status 404$/, 'the message names the URL and the status code');
+		st.notOk(fs.existsSync(dest), 'dest is not written');
+	});
+
+	t.test('a request error rejects', async (st) => {
+		nock('https://files.example.test')
+			.get('/broken')
+			.replyWithError('socket hang up');
+
+		const error = await downloadFile('https://files.example.test/broken', path.join(dir, 'broken.txt'), { retries: 0 }).then(() => null, (e) => e);
+
+		st.match(error && error.message, /^socket hang up$/, 'rejects with the request error');
+	});
+
+	t.test('a stalled request times out, and rejects', async (st) => {
+		nock('https://files.example.test')
+			.get('/slow')
+			.delay(500)
+			.reply(200, 'too late');
+
+		const error = await downloadFile('https://files.example.test/slow', path.join(dir, 'slow.txt'), { retries: 0, timeout: 10 }).then(() => null, (e) => e);
+
+		st.match(error && error.message, /^no response from https:\/\/files\.example\.test\/slow within 10ms$/, 'the message names the URL and the timeout');
+	});
+
+	t.test('a failure to write rejects', async (st) => {
+		nock('https://files.example.test')
+			.get('/nowhere')
+			.reply(200, 'contents');
+
+		const error = await downloadFile('https://files.example.test/nowhere', path.join(dir, 'no', 'such', 'dir', 'file.txt'), { retries: 0 }).then(() => null, (e) => e);
+
+		st.match(error && error.code, /^ENOENT$/, 'rejects with the write error');
+	});
+
+	t.test('retries failures, with backoff', async (st) => {
+		const warnings = st.capture(console, 'warn');
+		const dest = path.join(dir, 'flaky.txt');
+		const scope = nock('https://files.example.test')
+			.get('/flaky')
+			.reply(504, 'gateway timeout')
+			.get('/flaky')
+			.replyWithError('socket hang up')
+			.get('/flaky')
+			.reply(200, 'finally');
+
+		await downloadFile('https://files.example.test/flaky', dest, { backoff: 1, retries: 2 });
+
+		st.ok(scope.isDone(), 'every attempt is made');
+		st.equal(fs.readFileSync(dest, 'utf8'), 'finally', 'the successful body is written to dest');
+		st.deepEqual(
+			warnings().map(({ args }) => args),
+			[
+				['retrying in 1ms after: Error: expected a 200 from https://files.example.test/flaky; got status 504'],
+				['retrying in 2ms after: Error: socket hang up'],
+			],
+			'each retry is logged, with a doubling delay',
+		);
+	});
+
+	t.test('gives up after the last retry', async (st) => {
+		const warnings = st.capture(console, 'warn');
+		const scope = nock('https://files.example.test')
+			.get('/down')
+			.times(3)
+			.reply(503, 'unavailable');
+
+		const error = await downloadFile('https://files.example.test/down', path.join(dir, 'down.txt'), { backoff: 1, retries: 2 }).then(() => null, (e) => e);
+
+		st.match(error && error.message, /got status 503$/, 'rejects with the last error');
+		st.ok(scope.isDone(), 'the request is made once, plus once per retry');
+		st.equal(warnings().length, 2, 'each retry is logged');
 	});
 });
