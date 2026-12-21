@@ -14,6 +14,7 @@ import { planFixes } from '../../../fleet/drift/fix.mjs';
 import { normalize } from '../../../fleet/drift/template.mjs';
 import { evalModule, moduleURL } from './helpers/child.mjs';
 import {
+	alphasWorkflow,
 	nodeWorkflow,
 	repoState,
 	standardWorkflows,
@@ -146,6 +147,91 @@ test('planFixes: filters', async (t) => {
 		await plan(state, { files: new Set(['rebase.yml']), categories: new Set(['missing']) }),
 		empty,
 		'both must match',
+	);
+
+	t.end();
+});
+
+test('planFixes: `alphas.yml` is only written alongside other changes', async (t) => {
+	const node = { name: 'node.yml', text: nodeWorkflow({ command: 'npm run tests-only -- --x' }) };
+	const alphas = { path: at('alphas.yml'), content: alphasWorkflow({ command: 'npm run tests-only -- --x' }), reason: 'missing' };
+	const rebase = { path: at('rebase.yml'), content: template('rebase.yml'), reason: 'missing' };
+
+	t.deepEqual(await plan(repoState({ workflows: withWorkflows([node], ['alphas.yml']) })), empty, 'on its own, it isn’t written');
+	t.deepEqual(
+		await plan(repoState({ workflows: withWorkflows([node], ['alphas.yml', 'rebase.yml']) })),
+		{ ...empty, writes: [alphas, rebase] },
+		'alongside another missing file, it’s written, with the command the node test file passes',
+	);
+	t.deepEqual(
+		await plan(repoState({ workflows: withWorkflows([{ name: 'node-tens.yml', text: null }, { name: 'node.yml', text: nodeWorkflow() }], ['alphas.yml', 'rebase.yml']) })),
+		{ ...empty, writes: [{ ...alphas, content: alphasWorkflow() }, rebase] },
+		'the command is the first readable node test file’s',
+	);
+	t.deepEqual(
+		await plan(repoState({ workflows: withWorkflows([{ name: 'node.yml', text: 'name: node\n' }], ['alphas.yml', 'rebase.yml']) })),
+		{
+			writes: [{ ...alphas, content: alphasWorkflow() }, rebase],
+			deletes: [],
+			skipped: [{ path: at('node.yml'), why: '`{{range}}`, `{{type}}`, `{{command}}`, `{{label}}` could not be recovered from the current file, and there is no valid `engines.node` in `package.json` to derive its node version range from' }],
+		},
+		'or `npm run tests-only`, when none has one to recover',
+	);
+
+	const drifted = withWorkflows([node, { name: 'rebase.yml', text: '# nope\n' }], ['alphas.yml', 'rebase.yml']);
+	t.deepEqual(
+		await plan(repoState({ workflows: drifted })),
+		{ ...empty, writes: [alphas, { ...rebase, reason: 'drifted' }] },
+		'alongside a drifted file, it’s written',
+	);
+	t.deepEqual(
+		await plan(repoState({ workflows: drifted }), { categories: new Set(['missing']) }),
+		empty,
+		'filters that leave nothing else to change leave it unwritten too',
+	);
+	t.deepEqual(
+		await plan(repoState({ workflows: drifted }), { files: new Set(['alphas.yml']), categories: new Set(['missing']) }),
+		empty,
+		'as do filters that match only it, as `/fix` passes them, naming each file they match',
+	);
+	t.deepEqual(
+		await plan(repoState({ config: config({ 'alphas.yml': true }), workflows: withWorkflows([], ['alphas.yml']) })),
+		{ ...empty, writes: [{ ...alphas, content: alphasWorkflow() }] },
+		'a config that requires it writes it on its own',
+	);
+
+	t.deepEqual(
+		await plan(repoState({ workflows: withWorkflows([{ name: 'node.yml', text: 'name: node\n' }], ['alphas.yml']) })),
+		{
+			writes: [],
+			deletes: [],
+			skipped: [{ path: at('node.yml'), why: '`{{range}}`, `{{type}}`, `{{command}}`, `{{label}}` could not be recovered from the current file, and there is no valid `engines.node` in `package.json` to derive its node version range from' }],
+		},
+		'a drifted file that fixing skips is no other change',
+	);
+
+	const nonScalar = `${template('node-pretest.yml')}    with:\n      skip-engines: [true]\n`;
+	const keepConfig = { ...config({}), keep: { 'node-pretest.yml': ['skip-engines'] } };
+	t.deepEqual(
+		(await plan(repoState({ config: keepConfig, workflows: withWorkflows([node, { name: 'node-pretest.yml', text: nonScalar }], ['alphas.yml', 'node-pretest.yml']) }))).writes,
+		[{ path: at('node-pretest.yml'), content: nonScalar, reason: 'drifted' }],
+		'nor is a drifted file that fixing rewrites as it is (a kept input whose value isn’t a scalar)',
+	);
+
+	t.deepEqual(
+		(await plan(repoState({ workflows: withWorkflows([{ name: 'node-tens.yml', text: nodeWorkflow({ command: 'npm run tens' }) }, { name: 'node-aught.yml', text: nodeWorkflow({ command: 'npm run aught' }) }], ['alphas.yml', 'rebase.yml']) }))).writes[0],
+		{ ...alphas, content: alphasWorkflow({ command: 'npm run tens' }) },
+		'of node test files with different commands, the first’s, in the order the repository lists them',
+	);
+	t.deepEqual(
+		(await plan(repoState({ workflows: withWorkflows([{ name: 'node-tens.yml', text: 'name: node\n' }, { name: 'node-aught.yml', text: nodeWorkflow({ command: 'npm run aught' }) }], ['alphas.yml', 'rebase.yml']) }))).writes[0],
+		{ ...alphas, content: alphasWorkflow({ command: 'npm run aught' }) },
+		'past one whose command can’t be recovered',
+	);
+	t.deepEqual(
+		(await plan(repoState({ workflows: withWorkflows([node, { name: 'alphas.yml', text: 'name: alphas\n' }], ['alphas.yml']) }))).writes,
+		[{ ...alphas, reason: 'drifted' }],
+		'a drifted one whose command can’t be recovered gets the same command',
 	);
 
 	t.end();

@@ -18,6 +18,7 @@ import {
 import {
 	compile,
 	guessValues,
+	isAlongside,
 	loadTemplate,
 	named,
 	normalize,
@@ -48,7 +49,8 @@ async function expectations(files, range) {
 	const expected = range ? await expectedShards(range, nodeType(files)) : [];
 	const shards = [...new Set([...[...files.keys()].filter(isShard), ...expected])];
 	return {
-		...standard,
+		// a file that runs node tests is only expected where node tests are; elsewhere, it's only compared when present
+		...Object.fromEntries(Object.entries(standard).map(([name, entry]) => [name, entry.alongside && shards.length === 0 ? { ...entry, required: null } : entry])),
 		...Object.fromEntries(shards.map((name) => [name, { template: 'node.yml', required: range ? expected.includes(name) : null }])),
 	};
 }
@@ -114,6 +116,16 @@ export async function checkRepo(state) {
 			}
 		}
 	});
+
+	// a missing file that's only added alongside other changes (see `standard`) is only missing when an unfiltered `/fix` would write it, which `planFixes` decides
+	if (result.missing.some(isAlongside)) {
+		const { writes } = await planFixes(state, {
+			missing: result.missing,
+			unexpected: result.unexpected,
+			drifted: drifting,
+		});
+		result.missing = result.missing.filter((name) => !isAlongside(name) || writes.some((w) => w.path === workflowPath(name)));
+	}
 
 	if (drifting.length > 0) {
 		// the diff shows exactly what fixing it would change: what `/fix`, unfiltered, would write, from the same state

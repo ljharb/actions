@@ -85,6 +85,10 @@ test('checksByTemplate: matches the templates, and this repo’s reusable workfl
 				template: 'require-allow-edits.yml',
 				checks: [{ name: 'Require “Allow Edits”', skippedBy: null, skipped: false }],
 			},
+			{
+				template: 'alphas.yml',
+				checks: [{ name: 'node alphas', skippedBy: null, skipped: false }],
+			},
 		],
 		'named as the reusable workflows name their jobs (or by their ids), and as the templates name theirs',
 	);
@@ -101,6 +105,10 @@ const notRequired = {
 	'node.yml': { tests: 'calls `node.yml`, whose jobs are the checks' },
 	'rebase.yml': { _: 'calls `rebase.yml`, whose job is the check' },
 	'require-allow-edits.yml': {},
+	'alphas.yml': {
+		matrix: 'only sets up the others, which fail without it',
+		tests: 'a matrix, whose names change with node’s releases; the `node` job says whether it passed',
+	},
 	'.github/workflows/pretest.yml': {
 		'determine-node-version': 'only sets up the others, which fail without it',
 		scripts: 'only sets up the others, which fail without it',

@@ -5,16 +5,29 @@ import { isShard } from './shards.mjs';
 
 // the templates, and their placeholders, which both checking a file and fixing it need: they're apart from `./check.mjs` since checking a file uses `./fix.mjs` (to diff it against what fixing it would write), which uses them
 
-/** @typedef {{ template: string, required: boolean | null }} Expectation */
+/** @typedef {{ template: string, required: boolean | null, alongside?: true }} Expectation */
 
 const templateDir = path.join(import.meta.dirname, 'templates');
 
-/** @type {Record<string, Expectation>} */
+/**
+ * The workflow files every repository is expected to have, besides its node test files.
+ * One that's `alongside` is only added alongside other changes to a repository's workflow files: on its own, its absence isn't a discrepancy, unless the repository's config requires it.
+ * @type {Record<string, Expectation>}
+ */
 export const standard = {
 	'rebase.yml': { template: 'rebase.yml', required: true },
 	'node-pretest.yml': { template: 'node-pretest.yml', required: true },
 	'require-allow-edits.yml': { template: 'require-allow-edits.yml', required: true },
+	// it runs a repository's node tests, so it's only expected where those are
+	'alphas.yml': {
+		template: 'alphas.yml', required: true, alongside: true,
+	},
 };
+
+/** @type {(name: string) => boolean} */
+export function isAlongside(name) {
+	return Object.hasOwn(standard, name) && standard[name].alongside === true;
+}
 
 /** @type {(name: string) => string | null} */
 export function templateFor(name) {

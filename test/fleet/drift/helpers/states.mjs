@@ -26,9 +26,17 @@ export function nodeWorkflow(values = {}) {
 	});
 }
 
+/** @type {(values?: Partial<Record<'command', string>>) => string} */
+export function alphasWorkflow(values = {}) {
+	return fill(template('alphas.yml'), { command: 'npm run tests-only', ...values });
+}
+
 /** @type {() => { name: string, text: string }[]} */
 export function standardWorkflows() {
-	return ['rebase.yml', 'node-pretest.yml', 'require-allow-edits.yml'].map((name) => ({ name, text: template(name) }));
+	return [
+		...['rebase.yml', 'node-pretest.yml', 'require-allow-edits.yml'].map((name) => ({ name, text: template(name) })),
+		{ name: 'alphas.yml', text: alphasWorkflow() },
+	];
 }
 
 // a cast rather than an annotation, so fields added to RepoState later needn't be listed here

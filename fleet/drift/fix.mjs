@@ -4,12 +4,14 @@ import { allVersions } from '../../node/matrix/versions.mjs';
 import { keepInputs } from './inputs.mjs';
 import {
 	expectedShards,
+	isShard,
 	nodeEngines,
 	nodeType,
 	shardDecade,
 } from './shards.mjs';
 import {
 	guessValues,
+	isAlongside,
 	loadTemplate,
 	named,
 	normalize,
@@ -98,6 +100,17 @@ function nodeDefaults(packageJson, files) {
 	};
 }
 
+// `alphas.yml` runs the same tests as the node test files, so it gets the command theirs pass, when one has one
+/** @type {(files: Context['files']) => Record<string, string>} */
+function alphasDefaults(files) {
+	const node = loadTemplate('node.yml');
+	const command = [...files]
+		.filter(([name, text]) => isShard(name) && typeof text === 'string')
+		.map(([, text]) => guessValues(node, normalize(/** @type {string} */ (text))).command?.trim())
+		.find(Boolean);
+	return { command: command ?? 'npm run tests-only' };
+}
+
 // the template for `name`, with the values recovered from its current file (if it has one), and defaults for any it lacks
 /** @type {(context: Context, name: string) => Promise<Resolved>} */
 async function resolve({ files, defaults }, name) {
@@ -119,7 +132,7 @@ async function resolve({ files, defaults }, name) {
 			name, template, values, own: true,
 		};
 	}
-	// only the node template has placeholders, so only a node test file gets here
+	// only the node and `alphas.yml` templates have placeholders, so only their files get here
 	const fallback = await defaults(name);
 	if (typeof fallback === 'string') {
 		return { name, why: recovered ? `${unknown.map((p) => `\`{{${p}}}\``).join(', ')} could not be recovered from the current file, and ${fallback}` : fallback };
@@ -252,10 +265,11 @@ export async function planFixes(state, result, { files: names, categories } = {}
 	/** @type {(category: Category) => (name: string) => boolean} */
 	const wanted = (category) => (name) => (!names?.size || names.has(name)) && (!categories?.size || categories.has(category));
 	const files = new Map((state.workflows ?? []).map((f) => [f.name, f.text]));
+	const forNode = nodeDefaults(state.packageJson, files);
 	/** @type {Context} */
 	const context = {
 		files,
-		defaults: nodeDefaults(state.packageJson, files),
+		defaults: async (name) => (templateFor(name) === 'alphas.yml' ? alphasDefaults(files) : forNode(name)),
 		plan,
 		ignored: new Set(Object.entries(state.config.workflows || {}).filter(([, v]) => !v).map(([k]) => k)),
 		keep: state.config.keep ?? {},
@@ -289,6 +303,14 @@ export async function planFixes(state, result, { files: names, categories } = {}
 		},
 		Promise.resolve(),
 	);
+
+	// a missing file that's only added alongside other changes (see `standard`) isn't written without one, unless the config requires it: a write of what the repository already has (see `withoutUnchanged`, in `../commands/apply.mjs`) changes nothing, so it's no other change
+	const required = state.config.workflows || {};
+	const alongside = new Set(result.missing.filter((name) => isAlongside(name) && !Object.hasOwn(required, name)).map((name) => String(workflowPath(name))));
+	const current = new Map([...files].map(([name, text]) => [String(workflowPath(name)), text]));
+	if (plan.deletes.length === 0 && plan.writes.every((w) => alongside.has(w.path) || current.get(w.path) === w.content)) {
+		plan.writes = plan.writes.filter((w) => !alongside.has(w.path));
+	}
 
 	plan.writes.sort(byPath);
 	plan.deletes.sort(byPath);

@@ -58,6 +58,8 @@ export const checksByTemplate = {
 		},
 	],
 	'require-allow-edits.yml': [{ job: '_' }],
+	// it runs even when there are no alphas, and then passes
+	'alphas.yml': [{ job: 'node' }],
 };
 
 /**

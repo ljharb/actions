@@ -7,6 +7,7 @@ export const standardChecks = [
 	'tests / prepublish',
 	'tests / pack',
 	'Require “Allow Edits”',
+	'node alphas',
 ];
 
 /**

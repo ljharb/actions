@@ -10,6 +10,7 @@ import test from 'tape';
 
 import { checkRepo, checkSafely } from '../../../fleet/drift/check.mjs';
 import {
+	isAlongside,
 	named,
 	normalize,
 	placeholders,
@@ -17,6 +18,7 @@ import {
 } from '../../../fleet/drift/template.mjs';
 import { evalModule, moduleURL } from './helpers/child.mjs';
 import {
+	alphasWorkflow,
 	nodeWorkflow,
 	repoState,
 	standardWorkflows,
@@ -108,7 +110,7 @@ test('named', (t) => {
 });
 
 test('templateFor', (t) => {
-	['rebase.yml', 'node-pretest.yml', 'require-allow-edits.yml'].forEach((name) => {
+	['rebase.yml', 'node-pretest.yml', 'require-allow-edits.yml', 'alphas.yml'].forEach((name) => {
 		t.equal(templateFor(name), name, `${name} has its own template`);
 	});
 	['node.yml', 'node-aught.yml', 'node-tens.yml', 'node-twenties.yml', 'node-100s.yml'].forEach((name) => {
@@ -116,6 +118,15 @@ test('templateFor', (t) => {
 	});
 	['custom.yml', 'node-tests.yml', 'node.yaml', 'toString', '__proto__', 'hasOwnProperty'].forEach((name) => {
 		t.equal(templateFor(name), null, `${name} has no template`);
+	});
+
+	t.end();
+});
+
+test('isAlongside', (t) => {
+	t.equal(isAlongside('alphas.yml'), true, '`alphas.yml` is only added alongside other changes');
+	['rebase.yml', 'node-pretest.yml', 'require-allow-edits.yml', 'node.yml', 'node-tens.yml', 'custom.yml', 'toString', '__proto__'].forEach((name) => {
+		t.equal(isAlongside(name), false, `${name} isn’t`);
 	});
 
 	t.end();
@@ -313,6 +324,7 @@ test('checkRepo: per-repository overrides', async (t) => {
 			{ name: 'node-pretest.yml', text: 'drifted' },
 			{ name: 'present.yml', text: 'anything' },
 			{ name: 'node.yml', text: 'drifted' },
+			{ name: 'alphas.yml', text: alphasWorkflow() },
 		],
 	}));
 	t.deepEqual(summarize(result), {
@@ -328,6 +340,80 @@ test('checkRepo: per-repository overrides', async (t) => {
 		await checkRepo(repoState({ config: config({ 'rebase.yml': false }), workflows: withWorkflows([], ['rebase.yml']) })),
 		null,
 		'an ignored, absent standard file is not missing',
+	);
+
+	t.end();
+});
+
+test('checkRepo: `alphas.yml` is only missing alongside other discrepancies, where there are node tests', async (t) => {
+	const node = { name: 'node.yml', text: nodeWorkflow() };
+	const drifted = { name: 'rebase.yml', text: template('rebase.yml').replace('Automatic Rebase', 'Auto Rebase') };
+
+	t.equal(
+		await checkRepo(repoState({ workflows: withWorkflows([node], ['alphas.yml']) })),
+		null,
+		'with node tests and nothing else to fix, its absence isn’t a discrepancy',
+	);
+
+	t.deepEqual(
+		summarize(await checkRepo(repoState({ workflows: withWorkflows([node, drifted], ['alphas.yml', 'rebase.yml']) }))),
+		{
+			repository: 'ljharb/repo',
+			missing: ['alphas.yml'],
+			unexpected: [],
+			drifted: ['rebase.yml'],
+			unreadable: [],
+			error: null,
+		},
+		'with node tests and a drifted file, it’s missing too',
+	);
+	t.deepEqual(
+		summarize(await checkRepo(repoState({ workflows: withWorkflows([node], ['alphas.yml', 'rebase.yml']) }))).missing,
+		['alphas.yml', 'rebase.yml'],
+		'with node tests and another missing file, it’s missing too',
+	);
+	t.deepEqual(
+		summarize(await checkRepo(repoState({ config: config({ 'node.yml': false }), workflows: withWorkflows([node], ['alphas.yml', 'rebase.yml']) }))).missing,
+		['alphas.yml', 'rebase.yml'],
+		'a node test file the config ignores is still node tests',
+	);
+
+	t.deepEqual(
+		summarize(await checkRepo(repoState({ workflows: withWorkflows([{ name: 'node.yml', text: 'name: node\n' }], ['alphas.yml']) }))).missing,
+		[],
+		'but not alongside only a drifted file that fixing would skip, since fixing it wouldn’t add it either',
+	);
+
+	t.deepEqual(
+		summarize(await checkRepo(repoState({ workflows: withWorkflows([], ['alphas.yml', 'rebase.yml']) }))).missing,
+		['rebase.yml'],
+		'with no node tests, it’s never missing',
+	);
+	t.equal(
+		await checkRepo(repoState({ workflows: withWorkflows([{ name: 'alphas.yml', text: alphasWorkflow({ command: 'npm run tests-only -- --x' }) }], ['alphas.yml']) })),
+		null,
+		'with no node tests, it’s still compared when present, its `{{command}}` matching any one-line value',
+	);
+	t.deepEqual(
+		summarize(await checkRepo(repoState({ workflows: withWorkflows([{ name: 'alphas.yml', text: alphasWorkflow().replace('node alphas', 'alphas') }], ['alphas.yml']) }))).drifted,
+		['alphas.yml'],
+		'and drifts on its own when it differs, since fixing it changes a file the repository already has',
+	);
+
+	t.deepEqual(
+		summarize(await checkRepo(repoState({ config: config({ 'alphas.yml': true }), workflows: withWorkflows([], ['alphas.yml']) }))).missing,
+		['alphas.yml'],
+		'a config that requires it makes it missing on its own, even with no node tests',
+	);
+	t.deepEqual(
+		summarize(await checkRepo(repoState({ config: config({ 'alphas.yml': true }), workflows: withWorkflows([node], ['alphas.yml']) }))).missing,
+		['alphas.yml'],
+		'and with node tests',
+	);
+	t.equal(
+		summarize(await checkRepo(repoState({ config: config({ 'alphas.yml': false }), workflows: withWorkflows([node, drifted], ['alphas.yml', 'rebase.yml']) }))).missing.includes('alphas.yml'),
+		false,
+		'a config that ignores it keeps it from being missing',
 	);
 
 	t.end();
@@ -497,6 +583,42 @@ test('checkRepo: node workflows per `engines.node`', (t) => {
 		);
 		t.equal(result?.error ?? null, null, `${label}: no error`);
 	});
+
+	t.end();
+});
+
+test('checkRepo: `alphas.yml`, with node tests per `engines.node`', (t) => {
+	const states = [
+		repoState({ packageJson: JSON.stringify({ engines: { node: '^20' } }), workflows: withWorkflows([], ['alphas.yml']) }),
+		repoState({ packageJson: JSON.stringify({ engines: { node: '>= 1000' } }), workflows: withWorkflows([], ['alphas.yml', 'rebase.yml']) }),
+		repoState({ packageJson: JSON.stringify({ engines: { node: '^20' } }), workflows: withWorkflows([{ name: 'node.yml', text: nodeWorkflow() }, { name: 'node-tens.yml', text: nodeWorkflow() }], ['alphas.yml']) }),
+	];
+	const { status, stderr, output } = evalModule(`
+		import { writeFileSync } from 'fs';
+		import { checkRepo } from ${JSON.stringify(moduleURL('fleet/drift/check.mjs'))};
+		import { planFixes } from ${JSON.stringify(moduleURL('fleet/drift/fix.mjs'))};
+
+		const results = [];
+		for (const s of ${JSON.stringify(states)}) {
+			const result = await checkRepo(s);
+			const { writes, deletes } = await planFixes(s, result);
+			results.push({ result, writes: writes.map((w) => w.path), deletes: deletes.map((d) => d.path) });
+		}
+		writeFileSync(process.env.FLEET_TEST_OUT, JSON.stringify(results));
+	`, { versions: versionFixture() });
+	t.equal(status, 0, 'the child succeeds');
+	t.equal(stderr, '', 'with nothing on stderr');
+
+	const [expected, none, unexpected] = /** @type {{ result: Result | null, writes: string[], deletes: string[] }[]} */ (output);
+	t.deepEqual(expected.result?.missing, ['alphas.yml', 'node.yml'], 'a missing node test file that `engines.node` needs brings it along');
+	t.deepEqual(expected.writes, ['.github/workflows/alphas.yml', '.github/workflows/node.yml'], 'and fixing it writes both');
+	t.deepEqual(none.result?.missing, ['rebase.yml'], 'but not when `engines.node` needs none');
+	t.deepEqual(
+		[unexpected.result?.missing, unexpected.result?.unexpected],
+		[['alphas.yml'], ['node-tens.yml']],
+		'an unexpected node test file brings it along too',
+	);
+	t.deepEqual([unexpected.writes, unexpected.deletes], [['.github/workflows/alphas.yml'], ['.github/workflows/node-tens.yml']], 'and fixing it deletes the one and writes the other');
 
 	t.end();
 });
