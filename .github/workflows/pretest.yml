@@ -127,43 +127,43 @@ jobs:
           " >> "${GITHUB_OUTPUT}"
           cat "${GITHUB_OUTPUT}"
 
-      # these only read the tree, so they share one checkout and install;
-      # each records its exit code instead of failing, and a job of its own reports it as its own check
-      - parallel:
-          - name: pretest
-            id: pretest
-            if: ${{ steps.has.outputs.pretest == 'true' }}
-            run: |
-              set +e
-              npm run pretest
-              echo "status=$?" >> "${GITHUB_OUTPUT}"
-          - name: posttest
-            id: posttest
-            if: ${{ steps.has.outputs.posttest == 'true' }}
-            run: |
-              set +e
-              npm run posttest
-              echo "status=$?" >> "${GITHUB_OUTPUT}"
-          # mirrors `ljharb/actions/node/engines`
-          - name: engines
-            id: engines
-            if: ${{ ! inputs.skip-engines }}
-            run: |
-              set +e
-              npx ls-engines --production --no-current
-              echo "status=$?" >> "${GITHUB_OUTPUT}"
-          # mirrors `ljharb/actions/node/prepublish`
-          - name: prepublish
-            id: prepublish
-            run: |
-              set +e
-              (
-                set -e
-                npm run --if-present prepublishOnly
-                npm run --if-present prepublish
-                npm run --if-present postpublish
-              )
-              echo "status=$?" >> "${GITHUB_OUTPUT}"
+      # these share one checkout and install, but run one at a time, since they can write to the tree
+      # (eg, `prepublishOnly` usually runs `npm test`, and so `pretest` and `posttest` again, and `attw -P` packs, then deletes, a tarball);
+      # each records its exit code instead of failing, so the rest still run, and a job of its own reports it as its own check
+      - name: pretest
+        id: pretest
+        if: ${{ steps.has.outputs.pretest == 'true' }}
+        run: |
+          set +e
+          npm run pretest
+          echo "status=$?" >> "${GITHUB_OUTPUT}"
+      - name: posttest
+        id: posttest
+        if: ${{ steps.has.outputs.posttest == 'true' }}
+        run: |
+          set +e
+          npm run posttest
+          echo "status=$?" >> "${GITHUB_OUTPUT}"
+      # mirrors `ljharb/actions/node/engines`
+      - name: engines
+        id: engines
+        if: ${{ ! inputs.skip-engines }}
+        run: |
+          set +e
+          npx ls-engines --production --no-current
+          echo "status=$?" >> "${GITHUB_OUTPUT}"
+      # mirrors `ljharb/actions/node/prepublish`
+      - name: prepublish
+        id: prepublish
+        run: |
+          set +e
+          (
+            set -e
+            npm run --if-present prepublishOnly
+            npm run --if-present prepublish
+            npm run --if-present postpublish
+          )
+          echo "status=$?" >> "${GITHUB_OUTPUT}"
 
       - name: 'fail if any of them failed'
         env:
