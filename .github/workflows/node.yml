@@ -372,9 +372,11 @@ jobs:
 
       - run: echo "PACKAGE_JSON=$(jq -c . < package.json)" >> $GITHUB_ENV
 
-      - run: curl https://raw.githubusercontent.com/npm/cli/4673e9c165b39563e16409f3b1ca06fdc32e7d44/.github/matchers/tap.json -o .github/tap-matcher.json
+      - run: curl --fail --retry 5 https://raw.githubusercontent.com/npm/cli/4673e9c165b39563e16409f3b1ca06fdc32e7d44/.github/matchers/tap.json -o .github/tap-matcher.json
+        continue-on-error: true
       - name: Add Problem Matcher
         run: echo "::add-matcher::.github/tap-matcher.json"
+        continue-on-error: true
 
       - name: 'wait for build output'
         wait: restore-build-output
@@ -454,9 +456,11 @@ jobs:
 
       - run: echo "PACKAGE_JSON=$(jq -c . < package.json)" >> $GITHUB_ENV
 
-      - run: curl https://raw.githubusercontent.com/npm/cli/4673e9c165b39563e16409f3b1ca06fdc32e7d44/.github/matchers/tap.json -o .github/tap-matcher.json
+      - run: curl --fail --retry 5 https://raw.githubusercontent.com/npm/cli/4673e9c165b39563e16409f3b1ca06fdc32e7d44/.github/matchers/tap.json -o .github/tap-matcher.json
+        continue-on-error: true
       - name: Add Problem Matcher
         run: echo "::add-matcher::.github/tap-matcher.json"
+        continue-on-error: true
 
       - name: 'wait for build output'
         wait: restore-build-output
