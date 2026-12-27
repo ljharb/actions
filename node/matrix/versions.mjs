@@ -1,6 +1,8 @@
 import semver from 'semver';
 import getJSON from 'get-json';
 
+import withRetries from '../helpers/withRetries.mjs';
+
 /** @typedef {`${number}.${number}.${number}`} BareVersion */
 /** @typedef {`v${BareVersion}`} Version */
 /** @typedef {`${number}.${number}`} BareMajMin */
@@ -91,12 +93,16 @@ function getCategory(type, { version, lts }) {
 async function getNodeVersions(type = 'nodejs') {
 	const url = `https://raw.githubusercontent.com/ljharb/actions/${type}/index.json`; // `https://${type}.org/dist/index.json`;
 
-	/** @type {Promise<IndexEntry[]>} */
-	const fetched = getJSON(url);
-	const index = await fetched.catch(/** @type {(e: Error) => never} */ (e) => {
-		console.error(`Error fetching and parsing JSON from \`${url}\``);
-		throw e;
-	});
+	/** @type {() => Promise<IndexEntry[]>} */
+	const fetchIndex = async () => {
+		try {
+			return await getJSON(url);
+		} catch (e) {
+			console.error(`Error fetching and parsing JSON from \`${url}\``);
+			throw e;
+		}
+	};
+	const index = await withRetries(fetchIndex, { retries: 5, backoff: 1e3 });
 	console.log(`all versions of type ${type}`, index.map(({ version }) => version));
 	index.forEach((entry) => {
 		versionCategories.set(entry.version, getCategory(type, entry));

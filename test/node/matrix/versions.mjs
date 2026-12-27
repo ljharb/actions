@@ -129,10 +129,16 @@ test('allVersions', async (t) => {
 
 test('allVersions: fetch failure', async (t) => {
 	const code = `
+		import { syncBuiltinESMExports } from 'module';
+		import timers from 'timers/promises';
 		import nock from 'nock';
+		const delays = [];
+		timers.setTimeout = async (ms) => { delays.push(ms); };
+		syncBuiltinESMExports();
 		nock.disableNetConnect();
 		nock('https://raw.githubusercontent.com')
 			.get('/ljharb/actions/nodejs/index.json')
+			.times(6)
 			.reply(500, '{}')
 			.get('/ljharb/actions/iojs/index.json')
 			.reply(200, ${JSON.stringify(iojsFixture)});
@@ -140,7 +146,7 @@ test('allVersions: fetch failure', async (t) => {
 		console.log = () => {};
 		allVersions().then(
 			() => { process.stdout.write('resolved'); },
-			(e) => { process.stdout.write('rejected: ' + e); },
+			(e) => { process.stdout.write('rejected: ' + e + '; delays: ' + delays); },
 		);
 	`;
 	const { stdout, stderr } = await execFileP(
@@ -149,7 +155,7 @@ test('allVersions: fetch failure', async (t) => {
 		{ cwd: root },
 	);
 
-	t.equal(stdout, 'rejected: Unexpected response code 500', 'the fetch rejection propagates');
+	t.equal(stdout, 'rejected: Unexpected response code 500; delays: 1000,2000,4000,8000,16000', 'the last fetch rejection propagates, after 5 retries with a doubling delay');
 	t.match(
 		stderr,
 		/Error fetching and parsing JSON from `https:\/\/raw\.githubusercontent\.com\/ljharb\/actions\/nodejs\/index\.json`/,

@@ -240,6 +240,18 @@ test('node/matrix: `requireds` and `optionals`', (t) => {
 		st.ok(result.stderr.includes('Error fetching and parsing JSON from `https://raw.githubusercontent.com/ljharb/actions/nodejs/index.json`'), 'logs which URL failed');
 		st.ok(result.stdout.includes('::error::'), 'reports a failure');
 		st.deepEqual(result.outputs, {}, 'sets no outputs');
+		st.ok(result.stderr.includes(allFetched), 'each index is requested once, plus once per retry');
+		st.end();
+	});
+
+	t.test('a transient version index fetch failure is retried', (st) => {
+		const inputs = { requireds: '>= 20', optionals: '< 20' };
+		const result = run(inputs, 'flaky');
+		st.deepEqual(parsedOutputs(st, result), parsedOutputs(st, run(inputs)), 'outputs what it does without a failure');
+		st.ok(result.stderr.includes('Error fetching and parsing JSON from `https://raw.githubusercontent.com/ljharb/actions/nodejs/index.json`'), 'logs which URL failed');
+		st.match(result.stderr, /retrying in 1000ms after: Parse error: SyntaxError: /, 'logs the retry of an unparseable response');
+		st.match(result.stderr, /retrying in 1000ms after: Error: socket hang up/, 'logs the retry of a request error');
+		st.ok(result.stderr.includes(allFetched), 'each index is requested again');
 		st.end();
 	});
 
