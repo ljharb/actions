@@ -22,6 +22,6 @@ jobs:
       with:
         persist-credentials: true
         show-progress: false
-    - uses: ljharb/rebase@master
+    - uses: ljharb/rebase@main
       env:
         GITHUB_TOKEN: ${{ secrets.token }}
